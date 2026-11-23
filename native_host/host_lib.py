@@ -15,6 +15,8 @@ Requests:
 Standard library only, so it runs on any Python 3.10+ on Windows, macOS and Linux.
 """
 
+from __future__ import annotations
+
 import datetime as dt
 import json
 import logging
@@ -376,7 +378,8 @@ def windows_launcher(claude: str, cwd: Path, prompt: str) -> str:
 def write_launcher(content: str, suffix: str, now: dt.datetime) -> Path:
     LAUNCHER_DIR.mkdir(parents=True, exist_ok=True)
     path = LAUNCHER_DIR / f"{now:%Y-%m-%d_%H%M%S}{suffix}"
-    path.write_text(content, encoding="utf-8", newline="")
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        handle.write(content)
     path.chmod(0o755)
     return path
 

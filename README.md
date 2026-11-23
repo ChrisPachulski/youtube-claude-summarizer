@@ -12,7 +12,7 @@ Works on Windows, macOS and Linux, in any Chromium browser (Chrome, Brave, Edge,
 
 ## Install
 
-1. Install the helper (needs Python 3.10+; run it from a terminal where `claude` and `herdr` work):
+1. Install the helper (needs Python 3.9+; run it from a terminal where `claude` and `herdr` work):
    - macOS / Linux: `python3 install.py`
    - Windows: `py install.py`
 2. Open `brave://extensions` (or `chrome://extensions`), turn on **Developer mode**, click **Load unpacked**, and pick the `extension` folder.

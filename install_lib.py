@@ -1,5 +1,6 @@
 """Functions behind install.py: host files, browser registration, removal."""
 
+from __future__ import annotations
 
 import json
 import os
@@ -67,7 +68,8 @@ def install_host_files(tools: dict) -> Path:
     host_script = HOST_DIR / HOST_FILES[0].name
     (HOST_DIR / "config.json").write_text(json.dumps(tools, indent=2), encoding="utf-8")
     wrapper = HOST_DIR / ("yt_claude_host.bat" if IS_WINDOWS else "yt_claude_host.sh")
-    wrapper.write_text(wrapper_text(sys.executable, host_script, IS_WINDOWS), encoding="utf-8", newline="")
+    with wrapper.open("w", encoding="utf-8", newline="") as handle:
+        handle.write(wrapper_text(sys.executable, host_script, IS_WINDOWS))
     wrapper.chmod(0o755)
     manifest_path = HOST_DIR / f"{HOST_NAME}.json"
     manifest_path.write_text(json.dumps(host_manifest(wrapper), indent=2), encoding="utf-8")
