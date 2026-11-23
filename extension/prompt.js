@@ -15,11 +15,11 @@ export function taskText(bullets) {
   return [
     `Summarize this YouTube video in exactly ${bullets} bullet points.`,
     '',
-    '- Start with one line: the video title and channel.',
-    `- Then exactly ${bullets} bullets, in the order the video covers them. The first bullet states the video's main point or conclusion.`,
-    '- Each bullet is one complete, specific idea (names, numbers, claims, recommendations), at most 30 words.',
-    '- Use only what the transcript says. No outside facts, no intro or closing remarks.',
-    '- Write in English, whatever language the transcript is in.',
+    '- Line 1: the video title and channel, nothing else.',
+    `- Then exactly ${bullets} bullets, in the order the video covers them. Bullet 1 is the main point.`,
+    '- Each bullet: at most 12 words, one idea, plain words. Keep names and numbers; drop filler.',
+    '- Use only the transcript. Write in English.',
+    '- Output only the title line and the bullets. No intro, no notes, no closing line.',
   ].join('\n');
 }
 

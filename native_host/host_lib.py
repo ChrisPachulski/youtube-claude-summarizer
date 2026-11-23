@@ -44,6 +44,10 @@ CONFIG_PATH = Path(__file__).resolve().with_name("config.json")  # written by in
 LOG_PATH = DATA_DIR / "host.log"
 MAX_DOCUMENT_CHARS = 8_000_000                                   # far above a 10-hour transcript
 LAUNCHER_MAX_AGE_SECONDS = 24 * 3600
+RETENTION_SECONDS = 14 * 24 * 3600                                  # transcripts and Herdr workspaces this tool made
+SWEEP_EVERY_SECONDS = 3600
+WORKSPACE_REGISTRY = DATA_DIR / "workspaces.json"
+SWEEP_STAMP = DATA_DIR / "last_sweep"
 HERDR_STATUS_TIMEOUT_SECONDS = 8
 HERDR_START_TIMEOUT_MS = 20_000                                  # Claude starts on the prompt at once, so "ready" may never come
 HERDR_AGENT_CHECKS = 10                                          # one per second after a start timeout
@@ -209,6 +213,104 @@ def agent_name(video_id: str, now: dt.datetime) -> str:
 
 
 ###############################################################################
+# Bringing the user's eyes to the new session
+###############################################################################
+
+HERDR_NON_TUI_ARGS = {"server", "api", "remote-client-bridge", "agent", "pane", "workspace", "tab", "status", "notification", "--machine", "worktree", "integration", "machine", "config", "update", "session"}
+APP_MARKER = ".app/Contents/MacOS/"
+HERDR_EXECUTABLE = re.compile(r"^(?:\S*[/\\])?herdr(?:\.exe)?(?:\s|$)")   # the herdr binary itself, not herdr-core
+
+
+def process_table() -> dict[int, tuple[int, str]]:
+    """pid -> (parent pid, command line), for macOS, Linux and Windows."""
+    if IS_WINDOWS:
+        script = "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine | ConvertTo-Json -Compress"
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True, timeout=20, check=False)
+        rows = json.loads(out.stdout or "[]")
+        return {int(r["ProcessId"]): (int(r["ParentProcessId"] or 0), r.get("CommandLine") or "") for r in rows}
+    out = subprocess.run(["ps", "-axo", "pid=,ppid=,args="], capture_output=True, text=True, timeout=10, check=False)
+    rows = [line.strip().split(None, 2) for line in out.stdout.splitlines() if line.strip()]
+    return {int(r[0]): (int(r[1]), r[2] if len(r) > 2 else "") for r in rows}
+
+
+def is_herdr_tui(args: str) -> bool:
+    """The interactive herdr client a person looks at, not a server or CLI call."""
+    if not HERDR_EXECUTABLE.match(args):
+        return False
+    return not HERDR_NON_TUI_ARGS.intersection(args.split()[1:])
+
+
+def ancestors(pid: int, table: dict[int, tuple[int, str]]) -> list[int]:
+    chain = []
+    while pid in table and pid not in chain and len(chain) < 30:
+        chain.append(pid)
+        pid = table[pid][0]
+    return chain
+
+
+def host_app_for(pid: int, table: dict[int, tuple[int, str]]) -> str | None:
+    """macOS: the .app bundle a process runs inside, or None if it came in over SSH."""
+    for ancestor in ancestors(pid, table):
+        args = table[ancestor][1]
+        if "sshd" in args:
+            return None
+        if APP_MARKER in args:
+            return args.split(APP_MARKER)[0] + ".app"
+    return None
+
+
+def herdr_window_owners(table: dict[int, tuple[int, str]]) -> list[int]:
+    """Herdr TUI pids on this machine's own screen, newest first."""
+    pids = [pid for pid, (_ppid, args) in table.items() if is_herdr_tui(args)]
+    local = [pid for pid in pids if not any("sshd" in table[a][1] for a in ancestors(pid, table))]
+    return sorted(local, reverse=True)
+
+
+def bring_to_front_mac(apps: list[str], env: dict) -> list[str]:
+    for app in apps:
+        subprocess.run(["open", "-a", app], capture_output=True, timeout=10, env=env, check=False)
+    return apps
+
+
+def bring_to_front_linux(pids: list[int], table: dict[int, tuple[int, str]], env: dict) -> list[str]:
+    xdotool = shutil.which("xdotool", path=env["PATH"])
+    if not xdotool:
+        return []
+    for pid in pids:
+        for ancestor in ancestors(pid, table):
+            out = subprocess.run([xdotool, "search", "--pid", str(ancestor)], capture_output=True, text=True, timeout=5, env=env, check=False)
+            windows = out.stdout.split()
+            if windows:
+                subprocess.run([xdotool, "windowactivate", windows[-1]], capture_output=True, timeout=5, env=env, check=False)
+                return [table[ancestor][1].split()[0]]
+    return []
+
+
+def bring_to_front_windows(pids: list[int], table: dict[int, tuple[int, str]]) -> list[str]:
+    for pid in pids:
+        for ancestor in ancestors(pid, table)[1:]:
+            script = f"(New-Object -ComObject WScript.Shell).AppActivate({ancestor})"
+            out = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True, timeout=10, check=False)
+            if out.stdout.strip().lower() == "true":
+                return [table[ancestor][1]]
+    return []
+
+
+def focus_herdr_window(env: dict) -> list[str]:
+    """Raise the terminal window showing Herdr; returns what was raised (empty if none)."""
+    try:
+        table = process_table()
+        pids = herdr_window_owners(table)
+        if IS_MAC:
+            apps = list(dict.fromkeys(a for a in (host_app_for(pid, table) for pid in pids) if a))
+            return bring_to_front_mac(apps, env)
+        return bring_to_front_windows(pids, table) if IS_WINDOWS else bring_to_front_linux(pids, table, env)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        LOGGER.warning("could not raise the Herdr window\n%s", traceback.format_exc())
+        return []
+
+
+###############################################################################
 # Herdr route
 ###############################################################################
 
@@ -242,6 +344,8 @@ def launch_herdr(found: dict, job: dict, prompt: str, now: dt.datetime) -> dict:
     workspace_id = created.get("result", {}).get("workspace", {}).get("workspace_id")
     if not pane_id:
         raise RuntimeError(f"herdr workspace create failed: {created}")
+    record_workspace(WORKSPACE_REGISTRY, workspace_id, workspace_label(job["title"]), now.timestamp())
+    raised = focus_herdr_window(env)
     name = agent_name(job["video_id"], now)
     started = run_herdr(herdr, ["agent", "start", name, "--kind", "claude", "--pane", pane_id, "--timeout", str(HERDR_START_TIMEOUT_MS), "--", prompt], env, HERDR_START_TIMEOUT_MS / 1000 + 15)
     error = started.get("error", {}).get("code")
@@ -253,7 +357,7 @@ def launch_herdr(found: dict, job: dict, prompt: str, now: dt.datetime) -> dict:
     blocked = error == "agent_not_ready" or pane_agent(herdr, pane_id, env).get("agent_status") == "blocked"
     note = "Claude is waiting on a prompt in the new workspace (first run: trust the folder)." if blocked else "Claude is summarizing in the new workspace."
     run_herdr(herdr, ["notification", "show", "YouTube summary started", "--body", workspace_label(job["title"]), "--sound", "none"], env, 10)
-    return {"route": "herdr", "workspace_label": workspace_label(job["title"]), "workspace_id": workspace_id, "pane_id": pane_id, "agent": name, "blocked": blocked, "message": note}
+    return {"route": "herdr", "workspace_label": workspace_label(job["title"]), "workspace_id": workspace_id, "pane_id": pane_id, "agent": name, "blocked": blocked, "raised": raised, "message": note}
 
 
 ###############################################################################
@@ -338,6 +442,69 @@ def launch_terminal(found: dict, prompt: str, now: dt.datetime) -> dict:
 
 
 ###############################################################################
+# 14-day retention: nothing this tool creates outlives two weeks
+###############################################################################
+
+
+def load_registry(path: Path) -> list[dict]:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def save_registry(path: Path, entries: list[dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(entries, indent=1), encoding="utf-8")
+
+
+def record_workspace(path: Path, workspace_id: str, label: str, now_epoch: float) -> None:
+    save_registry(path, [*load_registry(path), {"workspace_id": workspace_id, "label": label, "created": now_epoch}])
+
+
+def prune_transcripts(folder: Path, now_epoch: float) -> list[str]:
+    old = [f for f in folder.glob("*.md") if now_epoch - f.stat().st_mtime > RETENTION_SECONDS] if folder.exists() else []
+    for f in old:
+        f.unlink(missing_ok=True)
+    return [f.name for f in old]
+
+
+def close_if_still_ours(herdr: str, entry: dict, env: dict) -> str:
+    """Close a recorded workspace only if it still carries our label and is not on screen."""
+    live = run_herdr(herdr, ["workspace", "get", entry["workspace_id"]], env, 10).get("result", {}).get("workspace")
+    if not live:
+        return "gone"
+    if live.get("label") != entry["label"] or live.get("focused"):
+        return "kept"
+    run_herdr(herdr, ["workspace", "close", entry["workspace_id"]], env, 15)
+    return "closed"
+
+
+def prune_workspaces(herdr: str | None, env: dict, registry: Path, now_epoch: float) -> list[str]:
+    entries = load_registry(registry)
+    expired = [e for e in entries if now_epoch - e["created"] > RETENTION_SECONDS]
+    if not expired or not herdr:
+        return []
+    outcomes = {e["workspace_id"]: close_if_still_ours(herdr, e, env) for e in expired}
+    save_registry(registry, [e for e in entries if e not in expired or outcomes[e["workspace_id"]] == "kept"])
+    return [wid for wid, outcome in outcomes.items() if outcome == "closed"]
+
+
+def sweep(found: dict, now_epoch: float, force: bool = False) -> dict:
+    """Run the retention sweep at most once an hour; never fails the request it rides on."""
+    try:
+        last = float(SWEEP_STAMP.read_text()) if SWEEP_STAMP.exists() else 0.0
+        if not force and now_epoch - last < SWEEP_EVERY_SECONDS:
+            return {}
+        SWEEP_STAMP.write_text(str(now_epoch))
+        herdr = found.get("herdr_path") if found.get("herdr_running") else None
+        return {"transcripts_removed": prune_transcripts(TRANSCRIPT_DIR, now_epoch), "workspaces_closed": prune_workspaces(herdr, found["env"], WORKSPACE_REGISTRY, now_epoch)}
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        LOGGER.warning("retention sweep failed\n%s", traceback.format_exc())
+        return {}
+
+
+###############################################################################
 # Request handling
 ###############################################################################
 
@@ -346,6 +513,7 @@ def summarize(message: dict, config: dict, now: dt.datetime) -> dict:
     found = detect(config)
     if not found["claude_path"]:
         return {"ok": False, "reason": "no-claude", "message": "Claude Code is not installed on this machine.", "detect": public_detection(found)}
+    sweep(found, now.timestamp())
     job = validate_job(message)
     path = write_transcript(job, now)
     prompt = cli_prompt(path.relative_to(DATA_DIR).as_posix(), job["bullets"])
@@ -356,7 +524,9 @@ def summarize(message: dict, config: dict, now: dt.datetime) -> dict:
 def handle(message: dict, config: dict) -> dict:
     kind = message.get("type")
     if kind == "detect":
-        return public_detection(detect(config))
+        found = detect(config)
+        sweep(found, time.time())
+        return public_detection(found)
     if kind == "summarize":
         return summarize(message, config, dt.datetime.now().astimezone())
     if kind == "ping":

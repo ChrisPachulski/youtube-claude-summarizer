@@ -301,3 +301,97 @@ def test_windows_extra_bin_dirs_cover_native_and_npm_installs(host, tmp_path, mo
     dirs = host.extra_bin_dirs(tmp_path)
     assert tmp_path / ".local" / "bin" in dirs
     assert tmp_path / "Roaming" / "npm" in dirs
+
+
+###############################################################################
+# 14-day retention and bringing the window forward
+###############################################################################
+
+DAY = 24 * 3600
+
+
+def test_prune_transcripts_removes_only_files_older_than_14_days(host, tmp_path):
+    import os
+
+    folder = tmp_path / "transcripts"
+    folder.mkdir()
+    now = 1_800_000_000.0
+    for name, age_days in (("old.md", 15), ("edge.md", 13.9), ("new.md", 1)):
+        f = folder / name
+        f.write_text("x")
+        os.utime(f, (now - age_days * DAY, now - age_days * DAY))
+    assert host.prune_transcripts(folder, now) == ["old.md"]
+    assert sorted(p.name for p in folder.iterdir()) == ["edge.md", "new.md"]
+
+
+def test_prune_workspaces_closes_only_our_expired_unfocused_workspaces(host, tmp_path, monkeypatch):
+    now = 1_800_000_000.0
+    registry = tmp_path / "workspaces.json"
+    entries = [
+        {"workspace_id": "w1", "label": "YT: a", "created": now - 15 * DAY},
+        {"workspace_id": "w2", "label": "YT: b", "created": now - 15 * DAY},
+        {"workspace_id": "w3", "label": "YT: c", "created": now - 15 * DAY},
+        {"workspace_id": "w4", "label": "YT: d", "created": now - 15 * DAY},
+        {"workspace_id": "w5", "label": "YT: e", "created": now - 2 * DAY},
+    ]
+    host.save_registry(registry, entries)
+    live = {"w1": {"label": "YT: a", "focused": False}, "w2": {"label": "renamed by Chris", "focused": False}, "w3": {"label": "YT: c", "focused": True}}
+    calls = []
+
+    def run_herdr(_h, args, _env, _t):
+        calls.append(args)
+        if args[:2] == ["workspace", "get"]:
+            return {"result": {"workspace": live[args[2]]}} if args[2] in live else {"error": {"code": "not_found"}}
+        return {"result": {"type": "ok"}}
+
+    monkeypatch.setattr(host, "run_herdr", run_herdr)
+    assert host.prune_workspaces("/bin/herdr", {}, registry, now) == ["w1"]
+    assert ["workspace", "close", "w1"] in calls and not any(c[:2] == ["workspace", "close"] and c[2] != "w1" for c in calls)
+    assert [e["workspace_id"] for e in host.load_registry(registry)] == ["w2", "w3", "w5"]
+
+
+def test_sweep_runs_at_most_hourly(host, tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "SWEEP_STAMP", tmp_path / "last_sweep")
+    monkeypatch.setattr(host, "WORKSPACE_REGISTRY", tmp_path / "workspaces.json")
+    first = host.sweep(found(tmp_path), 1_800_000_000.0)
+    second = host.sweep(found(tmp_path), 1_800_000_000.0 + 60)
+    third = host.sweep(found(tmp_path), 1_800_000_000.0 + 3601)
+    assert "transcripts_removed" in first and second == {} and "transcripts_removed" in third
+
+
+def test_launch_herdr_records_workspace_and_raises_window(host, tmp_path, monkeypatch):
+    run_herdr, _calls = herdr_stub({"result": {"type": "agent_started"}}, "claude")
+    monkeypatch.setattr(host, "run_herdr", run_herdr)
+    monkeypatch.setattr(host, "WORKSPACE_REGISTRY", tmp_path / "workspaces.json")
+    monkeypatch.setattr(host, "focus_herdr_window", lambda env: ["/System/Applications/Utilities/Terminal.app"])
+    result = host.launch_herdr(found(tmp_path), JOB, "Summarize it", NOW)
+    assert result["raised"] == ["/System/Applications/Utilities/Terminal.app"]
+    assert host.load_registry(tmp_path / "workspaces.json")[0]["workspace_id"] == "w1"
+
+
+@pytest.mark.parametrize(
+    ("args", "is_tui"),
+    [
+        ("/Users/x/.local/bin/herdr", True),
+        ("herdr --session work", True),
+        (r"C:\Users\x\bin\herdr.exe", True),
+        ("/Users/x/.local/bin/herdr --machine Hyperdrive api snapshot", False),
+        ("/Users/x/.local/bin/herdr server", False),
+        ("/Users/x/Herdr Core.app/Contents/MacOS/herdr-core hold", False),
+    ],
+)
+def test_is_herdr_tui_matches_only_the_interactive_client(host, args, is_tui):
+    assert host.is_herdr_tui(args) is is_tui
+
+
+def test_host_app_for_walks_to_the_terminal_app_and_skips_ssh(host):
+    table = {
+        10: (9, "/usr/local/bin/herdr"),
+        9: (8, "-zsh"),
+        8: (1, "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"),
+        20: (19, "/usr/local/bin/herdr"),
+        19: (1, "sshd-session: me@notty"),
+    }
+    assert host.host_app_for(10, table) == "/System/Applications/Utilities/Terminal.app"
+    assert host.host_app_for(20, table) is None
+    assert host.herdr_window_owners(table) == [10]

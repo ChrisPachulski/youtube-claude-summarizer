@@ -123,11 +123,24 @@ async function fetchVideo(tabId) {
 // A job stays claimable until it is sent or expires, so a reload (Cloudflare check, login
 // redirect) on the same tab still finds it. Lookup is by URL token, else by tab id.
 
+// Drops every expired or orphaned claude.ai job, so nothing lingers in browser storage.
+export async function sweepJobs(now = Date.now()) {
+  const all = await chrome.storage.session.get(null);
+  const expiredJobs = Object.keys(all).filter((k) => k.startsWith('job:') && now - all[k].created > JOB_TTL_MS);
+  const live = new Set(Object.keys(all).filter((k) => k.startsWith('job:') && !expiredJobs.includes(k)).map((k) => k.slice(4)));
+  const orphanTabs = Object.keys(all).filter((k) => k.startsWith('tabjob:') && !live.has(all[k]));
+  const stale = [...expiredJobs, ...orphanTabs];
+  if (stale.length) await chrome.storage.session.remove(stale);
+  return stale;
+}
+
 async function openClaudeWeb(video, bullets) {
+  await sweepJobs();
   const token = crypto.randomUUID();
   const job = { ...buildBrowserParts(video, bullets), created: Date.now(), title: video.title };
   await chrome.storage.session.set({ [`job:${token}`]: job });
-  const tab = await chrome.tabs.create({ url: `https://claude.ai/new#yt-claude=${token}` });
+  const tab = await chrome.tabs.create({ url: `https://claude.ai/new#yt-claude=${token}`, active: true });
+  await chrome.windows.update(tab.windowId, { focused: true, drawAttention: true }).catch(() => {});
   await chrome.storage.session.set({ [`tabjob:${tab.id}`]: token });
 }
 
@@ -221,3 +234,5 @@ chrome.commands.onCommand.addListener(async (command) => {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   await summarizeTab(tab);
 });
+
+sweepJobs().catch(() => {});

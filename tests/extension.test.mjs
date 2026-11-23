@@ -10,6 +10,7 @@ function makeChrome() {
   const sync = new Map();
   const area = (store) => ({
     async get(keys) {
+      if (keys === null) return Object.fromEntries(store);
       if (typeof keys === 'string') return store.has(keys) ? { [keys]: store.get(keys) } : {};
       if (Array.isArray(keys)) return Object.fromEntries(keys.filter((k) => store.has(k)).map((k) => [k, store.get(k)]));
       return Object.fromEntries(Object.entries(keys).map(([k, d]) => [k, store.has(k) ? store.get(k) : d]));
@@ -39,7 +40,7 @@ function makeChrome() {
     },
     commands: { onCommand: { addListener: (fn) => { listeners.command = fn; } } },
     tabs: {
-      async create({ url }) { const tab = { id: nextTab++, url }; created.push(tab); return tab; },
+      async create({ url, active }) { const tab = { id: nextTab++, url, active, windowId: 7 }; created.push(tab); return tab; },
       async get(id) { return { id, url: 'https://www.youtube.com/watch?v=zjkBMFhNj_g', title: 'Video' }; },
       async sendMessage(_id, msg) {
         if (msg.type === 'yt-ping') return { ok: true };
@@ -47,6 +48,7 @@ function makeChrome() {
       },
       async query() { return [{ id: 1, url: 'https://www.youtube.com/watch?v=zjkBMFhNj_g' }]; },
     },
+    windows: { _focused: [], async update(id, props) { chrome.windows._focused.push([id, props]); } },
     scripting: { async executeScript() {} },
     action: { setBadgeText() {}, setBadgeBackgroundColor() {} },
     notifications: { create: (o) => notifications.push(o) },
@@ -115,6 +117,8 @@ test('summarize falls back to claude.ai when the native launch fails', async () 
   assert.equal(r.route, 'browser');
   assert.equal(chrome._created.length, 1);
   assert.match(chrome._created[0].url, /^https:\/\/claude\.ai\/new#yt-claude=[0-9a-f-]+$/);
+  assert.equal(chrome._created[0].active, true);
+  assert.deepEqual(chrome.windows._focused.at(-1), [7, { focused: true, drawAttention: true }]);
 });
 
 test('a claude.ai job is claimable by token and again by tab after a reload, until sent', async () => {
@@ -170,4 +174,16 @@ test('buildDocument carries the bullet count, details and transcript', () => {
 test('formatClock handles minutes and hours', () => {
   assert.equal(prompt.formatClock(59), '0:59');
   assert.equal(prompt.formatClock(3600), '1:00:00');
+});
+
+test('sweepJobs removes expired jobs and tab pointers to them, keeps live ones', async () => {
+  const now = Date.now();
+  await chrome.storage.session.set({
+    'job:old': { created: now - 11 * 60 * 1000 }, 'tabjob:1': 'old',
+    'job:new': { created: now }, 'tabjob:2': 'new',
+    'tabjob:3': 'missing',
+  });
+  const removed = await bg.sweepJobs(now);
+  assert.deepEqual(removed.sort(), ['job:old', 'tabjob:1', 'tabjob:3']);
+  assert.ok(chrome._session.has('job:new') && chrome._session.has('tabjob:2'));
 });

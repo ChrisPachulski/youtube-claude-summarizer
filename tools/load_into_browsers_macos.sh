@@ -36,6 +36,20 @@ PY
 }
 
 echo "== $(date '+%Y-%m-%d %H:%M:%S') $(hostname -s)" >> "$LOG"
+
+# UI scripting needs Accessibility for the app running this (Terminal). Only a person
+# can grant it, so open that settings page with a one-line note, at most once a day.
+if ! osascript -e 'tell application "System Events" to tell process "Finder" to get name of menu bar 1' >/dev/null 2>&1; then
+  echo "no Accessibility permission for Terminal" >> "$LOG"
+  NAG="$HOME/.yt-claude-summary/accessibility_asked"
+  if [ ! -f "$NAG" ] || [ -n "$(find "$NAG" -mtime +0 2>/dev/null)" ]; then
+    touch "$NAG"
+    open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+    osascript -e 'display dialog "YouTube to Claude Summary: turn on Terminal in this list. Setup then finishes by itself." buttons {"OK"} default button 1 with title "One switch to finish setup" giving up after 600' >/dev/null 2>&1 &
+  fi
+  echo "done" >> "$LOG"
+  exit 0
+fi
 for row in "${BROWSERS[@]}"; do
   IFS='|' read -r app scheme data <<< "$row"
   [ -d "/Applications/$app.app" ] || { echo "$app: not installed" >> "$LOG"; continue; }

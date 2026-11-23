@@ -33,6 +33,11 @@ Skip step 1 on a machine without Claude Code: the extension then always uses cla
   - If the launch fails, the extension falls back to claude.ai.
 - **claude.ai route.** The extension opens `claude.ai/new`, types the instructions into the message box, pastes the transcript (claude.ai turns a long paste into an attachment), and sends it. If claude.ai first asks you to log in or pass a security check, do that in the same tab within 10 minutes and the summary sends by itself.
 
+## Housekeeping
+
+- **Focus.** The new Herdr workspace, terminal window or claude.ai tab comes to the front.
+- **14-day retention.** Transcripts older than 14 days are deleted, and Herdr workspaces this tool opened are closed after 14 days. Only workspaces it recorded, still carrying its label and not on screen, are closed. claude.ai handoff jobs expire after 10 minutes.
+
 ## Files
 
 | Path | What it is |
@@ -42,6 +47,7 @@ Skip step 1 on a machine without Claude Code: the extension then always uses cla
 | `native_host/` | The helper the browser starts: `yt_claude_host.py` (entry), `host_lib.py` (functions). |
 | `install.py`, `install_lib.py` | Installs and registers the helper; `--uninstall` removes it. |
 | `tools/load_into_browsers_macos.command` | macOS: loads the extension into each installed Chrome and Brave by driving their extensions page. |
+| `tools/finish_browser_setup_macos.sh` | macOS: `--install` adds a launchd job that runs the loader once the screen is unlocked and Terminal has Accessibility, then removes itself. |
 | `tools/make_icons.py` | Redraws the icons (needs Pillow). |
 | `tests/` | `pytest tests` for the helper and installer; `node --test tests/extension.test.mjs` for the extension. |
 
