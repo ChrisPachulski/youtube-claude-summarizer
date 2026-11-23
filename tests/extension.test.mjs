@@ -1,4 +1,4 @@
-// node --test tests/
+// node --test tests/extension.test.mjs
 // Exercises background.js through its real message listener with an in-memory chrome mock.
 
 import { test, beforeEach } from 'node:test';
@@ -23,10 +23,17 @@ function makeChrome() {
   const notifications = [];
   let nextTab = 100;
   const chrome = {
-    _session: session, _created: created, _notifications: notifications, _listeners: listeners, _native: null,
+    _session: session, _local: local, _created: created, _notifications: notifications, _listeners: listeners, _native: null,
+    _files: new Map([['manifest.json', '{}'], ['background.js', 'v1']]), _reloads: 0, _alarms: [],
     storage: { session: area(session), local: area(local), sync: area(sync) },
+    alarms: { create: (name, info) => chrome._alarms.push([name, info]), onAlarm: { addListener: (fn) => { listeners.alarm = fn; } } },
     runtime: {
       onMessage: { addListener: (fn) => { listeners.message = fn; } },
+      onInstalled: { addListener: (fn) => { listeners.installed = fn; } },
+      getURL: (path) => `chrome-extension://test/${path}`,
+      reload: () => { chrome._reloads += 1; },
+      _os: 'mac',
+      getPlatformInfo: async () => ({ os: chrome.runtime._os }),
       sendMessage: () => Promise.resolve(),
       lastError: null,
       connectNative() {
@@ -57,6 +64,7 @@ function makeChrome() {
 }
 
 globalThis.chrome = makeChrome();
+globalThis.fetch = async (url) => ({ text: async () => chrome._files.get(url.replace('chrome-extension://test/', '')) ?? '' });
 const bg = await import('../extension/background.js');
 const prompt = await import('../extension/prompt.js');
 
@@ -186,4 +194,42 @@ test('sweepJobs removes expired jobs and tab pointers to them, keeps live ones',
   const removed = await bg.sweepJobs(now);
   assert.deepEqual(removed.sort(), ['job:old', 'tabjob:1', 'tabjob:3']);
   assert.ok(chrome._session.has('job:new') && chrome._session.has('tabjob:2'));
+});
+
+test('the extension checks its own files every 5 minutes', () => {
+  assert.deepEqual(chrome._alarms, [['code-check', { periodInMinutes: 5 }]]);
+});
+
+test('reloadIfCodeChanged records the first fingerprint, then reloads only when the files change', async () => {
+  chrome._local.delete('loadedCode');
+  chrome._reloads = 0;
+  assert.equal(await bg.reloadIfCodeChanged(), false);
+  const first = chrome._local.get('loadedCode');
+  assert.match(first, /^[0-9a-f]{64}$/);
+  assert.equal(await bg.reloadIfCodeChanged(), false);
+  chrome._files.set('background.js', 'v2');
+  assert.equal(await bg.reloadIfCodeChanged(), true);
+  assert.equal(chrome._reloads, 1);
+  assert.notEqual(chrome._local.get('loadedCode'), first);
+  assert.equal(await bg.reloadIfCodeChanged(), false);
+  assert.equal(chrome._reloads, 1);
+});
+
+test('reloadIfCodeChanged waits while a claude.ai handoff is open', async () => {
+  chrome._reloads = 0;
+  await chrome.storage.local.set({ loadedCode: 'old' });
+  await chrome.storage.session.set({ 'job:x': { created: Date.now() } });
+  assert.equal(await bg.reloadIfCodeChanged(), false);
+  assert.equal(chrome._reloads, 0);
+  chrome._session.clear();
+  assert.equal(await bg.reloadIfCodeChanged(), true);
+});
+
+test('reloadIfCodeChanged never reloads on Linux, where the extension is loaded from the command line', async () => {
+  chrome._reloads = 0;
+  chrome.runtime._os = 'linux';
+  await chrome.storage.local.set({ loadedCode: 'old' });
+  assert.equal(await bg.reloadIfCodeChanged(), false);
+  chrome.runtime._os = 'mac';
+  assert.equal(chrome._reloads, 0);
 });

@@ -204,6 +204,46 @@ async function summarizeTab(tab, bulletsOverride) {
   }
 }
 
+// ---- self-update ----
+
+// An unpacked extension reads its files from the repo folder, but the browser keeps
+// running the background script it loaded. After a git pull the extension reloads
+// itself, once no summary or claude.ai handoff is in flight (a reload clears them).
+const CODE_FILES = ['manifest.json', 'background.js', 'prompt.js', 'popup.html', 'popup.js', 'popup.css', 'content/youtube.js', 'content/claude.js'];
+const CODE_CHECK_MINUTES = 5;
+
+export async function codeFingerprint() {
+  const texts = await Promise.all(CODE_FILES.map(async (file) => (await fetch(chrome.runtime.getURL(file), { cache: 'no-store' })).text()));
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(texts.join('\0')));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// Returns true when it reloads. The new fingerprint is stored first, so a reload that
+// does not take can never turn into a reload loop. Skipped on Linux: the setup there
+// loads the extension from the command line with Developer mode off, and a reload in
+// that state disables it (the browser picks up new code at its next start instead).
+export async function reloadIfCodeChanged() {
+  if (running) return false;
+  if ((await chrome.runtime.getPlatformInfo()).os === 'linux') return false;
+  const session = await chrome.storage.session.get(null);
+  if (Object.keys(session).some((k) => k.startsWith('job:'))) return false;
+  const current = await codeFingerprint();
+  const { loadedCode } = await chrome.storage.local.get('loadedCode');
+  if (loadedCode === current) return false;
+  await chrome.storage.local.set({ loadedCode: current });
+  if (!loadedCode) return false;
+  chrome.runtime.reload();
+  return true;
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  codeFingerprint().then((loadedCode) => chrome.storage.local.set({ loadedCode })).catch(() => {});
+});
+chrome.alarms.create('code-check', { periodInMinutes: CODE_CHECK_MINUTES });
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === 'code-check') reloadIfCodeChanged().catch(() => {});
+});
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const reply = (promise) => {
     promise.then(sendResponse, (err) => sendResponse({ ok: false, message: String(err?.message || err) }));

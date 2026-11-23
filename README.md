@@ -17,6 +17,7 @@ Works on Windows, macOS and Linux, in any Chromium browser (Chrome, Brave, Edge,
    - Windows: `py install.py`
 2. Open `brave://extensions` (or `chrome://extensions`), turn on **Developer mode**, click **Load unpacked**, and pick the `extension` folder.
    On macOS, `tools/load_into_browsers_macos.command` does this for every installed Chrome and Brave: double-click it (Terminal needs Accessibility permission, and the screen must be unlocked). It logs to `~/.yt-claude-summary/load_browsers.log`.
+   On Linux with Chromium, you can instead add the folder to the `--load-extension=` line of `~/.config/chromium-flags.conf` (Arch and Omarchy read that file at every start), then restart Chromium.
 3. Open a YouTube video, click the extension icon, pick **5** or **10**, click **Summarize**. Or press **Alt+Shift+Y** (change it at `brave://extensions/shortcuts`).
 
 The first time Claude Code opens, it asks whether you trust the folder `~/.yt-claude-summary`. Say yes once; that folder only holds the transcripts this tool writes.
@@ -57,7 +58,7 @@ Skip step 1 on a machine without Claude Code: the extension then always uses cla
 
 - **Popup says it opens in claude.ai although Claude Code is installed.** Hover over the route text for the helper's error. Re-run `install.py`, then restart the browser.
 - **Check the helper by hand:** `~/.yt-claude-summary/host/yt_claude_host.sh --self-test` (Windows: `%USERPROFILE%\.yt-claude-summary\host\yt_claude_host.bat --self-test`) prints what it detects. Errors go to `~/.yt-claude-summary/host.log`.
-- **Changed the extension's files?** Click the reload arrow on the extension's card in `brave://extensions`. The browser keeps running the old background script until you do.
+- **Changed the extension's files (or pulled an update)?** Nothing to do: within 5 minutes the extension reloads itself, once no summary is starting. On Linux, when it is loaded through `chromium-flags.conf`, restart Chromium instead.
 - **"No transcript found"** means the video has no captions and no transcript panel. Nothing to summarize from.
 - **A different terminal on Linux:** set `TERMINAL` in the environment the browser starts with.
 
