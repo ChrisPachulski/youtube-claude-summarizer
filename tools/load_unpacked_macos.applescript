@@ -55,7 +55,7 @@ end pressControl
 
 on run argv
 	set appName to item 1 of argv
-	set scheme to item 2 of argv
+	set urlScheme to item 2 of argv
 	set extPath to item 3 of argv
 	do shell script "open -a " & quoted form of appName
 	delay 3
@@ -70,7 +70,7 @@ on run argv
 		end if
 		keystroke "t" using command down
 		delay 0.8
-		keystroke scheme & "://extensions/"
+		keystroke urlScheme & "://extensions/"
 		key code 36
 		delay 3
 	end tell
