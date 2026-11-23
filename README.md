@@ -16,6 +16,7 @@ Works on Windows, macOS and Linux, in any Chromium browser (Chrome, Brave, Edge,
    - macOS / Linux: `python3 install.py`
    - Windows: `py install.py`
 2. Open `brave://extensions` (or `chrome://extensions`), turn on **Developer mode**, click **Load unpacked**, and pick the `extension` folder.
+   On macOS, `tools/load_into_browsers_macos.command` does this for every installed Chrome and Brave: double-click it (Terminal needs Accessibility permission, and the screen must be unlocked). It logs to `~/.yt-claude-summary/load_browsers.log`.
 3. Open a YouTube video, click the extension icon, pick **5** or **10**, click **Summarize**. Or press **Alt+Shift+Y** (change it at `brave://extensions/shortcuts`).
 
 The first time Claude Code opens, it asks whether you trust the folder `~/.yt-claude-summary`. Say yes once; that folder only holds the transcripts this tool writes.
@@ -40,6 +41,7 @@ Skip step 1 on a machine without Claude Code: the extension then always uses cla
 | `extension/prompt.js` | The summary instructions, shared by every route. |
 | `native_host/` | The helper the browser starts: `yt_claude_host.py` (entry), `host_lib.py` (functions). |
 | `install.py`, `install_lib.py` | Installs and registers the helper; `--uninstall` removes it. |
+| `tools/load_into_browsers_macos.command` | macOS: loads the extension into each installed Chrome and Brave by driving their extensions page. |
 | `tools/make_icons.py` | Redraws the icons (needs Pillow). |
 | `tests/` | `pytest tests` for the helper and installer; `node --test tests/extension.test.mjs` for the extension. |
 
