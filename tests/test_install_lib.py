@@ -1,0 +1,103 @@
+"""Tests for install_lib.py: browser folders, wrapper scripts, manifest, Windows registry (mocked)."""
+
+import importlib
+import json
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+REPO_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_DIR))
+
+
+@pytest.fixture
+def lib(tmp_path, monkeypatch):
+    module = importlib.import_module("install_lib")
+    monkeypatch.setattr(module, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(module, "HOST_DIR", tmp_path / "data" / "host")
+    return module
+
+
+def test_extension_id_matches_manifest_key(lib):
+    import base64
+    import hashlib
+
+    key = json.loads((REPO_DIR / "extension" / "manifest.json").read_text())["key"]
+    digest = hashlib.sha256(base64.b64decode(key)).hexdigest()[:32]
+    assert "".join(chr(ord("a") + int(c, 16)) for c in digest) == lib.EXTENSION_ID
+
+
+def test_host_manifest_allows_only_this_extension(lib, tmp_path):
+    manifest = lib.host_manifest(tmp_path / "w.sh")
+    assert manifest["name"] == "com.ytclaude.summarizer"
+    assert manifest["allowed_origins"] == [f"chrome-extension://{lib.EXTENSION_ID}/"]
+    assert manifest["type"] == "stdio" and Path(manifest["path"]).is_absolute()
+
+
+def test_host_name_matches_extension_and_host(lib):
+    background = (REPO_DIR / "extension" / "background.js").read_text()
+    host_lib = (REPO_DIR / "native_host" / "host_lib.py").read_text()
+    assert f"'{lib.HOST_NAME}'" in background and f'"{lib.HOST_NAME}"' in host_lib
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_wrapper_runs_host_with_absolute_python(lib, windows):
+    text = lib.wrapper_text("/py/python3", Path("/h/yt_claude_host.py"), windows)
+    if windows:
+        assert text == '@echo off\r\n"/py/python3" -u "/h/yt_claude_host.py" %*\r\n'
+    else:
+        assert text.startswith("#!/bin/sh\nexec \"/py/python3\" -u \"/h/yt_claude_host.py\" \"$@\"")
+
+
+def test_linux_browser_dirs_follow_xdg_config_home(lib, tmp_path, monkeypatch):
+    config = tmp_path / "cfg"
+    (config / "BraveSoftware" / "Brave-Browser").mkdir(parents=True)
+    (config / "google-chrome").mkdir()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    dirs = lib.browser_manifest_dirs(tmp_path, "linux", [])
+    assert dirs == [config / "google-chrome" / "NativeMessagingHosts", config / "BraveSoftware" / "Brave-Browser" / "NativeMessagingHosts"]
+
+
+def test_mac_browser_dirs_only_include_installed_browsers(lib, tmp_path):
+    support = tmp_path / "Library" / "Application Support"
+    (support / "BraveSoftware" / "Brave-Browser").mkdir(parents=True)
+    dirs = lib.browser_manifest_dirs(tmp_path, "darwin", ["/extra/profile"])
+    assert dirs == [support / "BraveSoftware" / "Brave-Browser" / "NativeMessagingHosts", Path("/extra/profile/NativeMessagingHosts")]
+
+
+def test_install_host_files_writes_host_config_wrapper_and_manifest(lib):
+    manifest_path = lib.install_host_files({"claude_path": "/c", "herdr_path": None, "python": sys.executable})
+    host_dir = lib.HOST_DIR
+    assert {p.name for p in host_dir.iterdir()} >= {"yt_claude_host.py", "host_lib.py", "config.json", manifest_path.name}
+    manifest = json.loads(manifest_path.read_text())
+    assert Path(manifest["path"]).exists()
+    assert json.loads((host_dir / "config.json").read_text())["claude_path"] == "/c"
+
+
+def test_register_windows_writes_hkcu_key_per_browser(lib, monkeypatch, tmp_path):
+    written = {}
+
+    class Key:
+        def __init__(self, path):
+            self.path = path
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    fake = types.SimpleNamespace(
+        HKEY_CURRENT_USER="HKCU",
+        REG_SZ=1,
+        CreateKey=lambda root, path: Key(path),
+        SetValueEx=lambda key, name, _r, _t, value: written.__setitem__(key.path, value),
+    )
+    monkeypatch.setitem(sys.modules, "winreg", fake)
+    registered = lib.register_windows(tmp_path / "m.json")
+    assert rf"Software\Google\Chrome\NativeMessagingHosts\{lib.HOST_NAME}" in written
+    assert rf"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\{lib.HOST_NAME}" in written
+    assert set(written.values()) == {str(tmp_path / "m.json")}
+    assert len(registered) == len(lib.WINDOWS_REGISTRY_ROOTS)

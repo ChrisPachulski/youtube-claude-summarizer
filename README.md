@@ -1,0 +1,63 @@
+# YouTube to Claude Summary
+
+A Chrome/Brave extension that summarizes the YouTube video you are watching in 5 or 10 bullet points. It reads the video's captions, then hands them to Claude in the best place available on the machine:
+
+| Machine has | Summary opens in |
+|---|---|
+| Claude Code and a running Herdr server | a new Herdr workspace named `YT: <video title>`, running Claude Code |
+| Claude Code, no Herdr | a new terminal window running Claude Code |
+| neither, or the helper isn't installed | a new claude.ai conversation in the browser |
+
+Works on Windows, macOS and Linux, in any Chromium browser (Chrome, Brave, Edge, Chromium, Vivaldi).
+
+## Install
+
+1. Install the helper (needs Python 3.10+; run it from a terminal where `claude` and `herdr` work):
+   - macOS / Linux: `python3 install.py`
+   - Windows: `py install.py`
+2. Open `brave://extensions` (or `chrome://extensions`), turn on **Developer mode**, click **Load unpacked**, and pick the `extension` folder.
+3. Open a YouTube video, click the extension icon, pick **5** or **10**, click **Summarize**. Or press **Alt+Shift+Y** (change it at `brave://extensions/shortcuts`).
+
+The first time Claude Code opens, it asks whether you trust the folder `~/.yt-claude-summary`. Say yes once; that folder only holds the transcripts this tool writes.
+
+Skip step 1 on a machine without Claude Code: the extension then always uses claude.ai.
+
+## How it works
+
+- **Transcript.** The extension asks YouTube's player API for the caption tracks as the iOS app, then as the Android VR app. Those caption links work without the token YouTube's web player now needs. If both fail, it opens the video's own **Show transcript** panel and reads it. It prefers manual captions in your browser language, then auto-generated ones, then any language. Claude writes the summary in English either way.
+- **Detection.** A browser extension cannot see local programs, so `install.py` registers a small native messaging helper (`native_host/`, Python standard library only). The extension asks it on each request whether `claude` exists and whether `herdr status` reports a running server. The helper also searches the usual install folders, because a browser-launched process may have a shorter `PATH` than your terminal.
+- **Claude Code route.** The helper saves the transcript to `~/.yt-claude-summary/transcripts/<date>_<time>_<videoId>.md`, with the instructions and video details at the top, then starts Claude Code in `~/.yt-claude-summary` with a one-line prompt pointing at that file.
+  - Herdr: `herdr workspace create --focus`, then `herdr agent start --kind claude -- "<prompt>"`.
+  - Terminal: Terminal.app on macOS; Windows Terminal, or Command Prompt if that is missing, on Windows; on Linux `$TERMINAL`, then the first of x-terminal-emulator, gnome-terminal, konsole, xfce4-terminal, kitty, alacritty, wezterm, foot, tilix, terminator or xterm.
+  - If the launch fails, the extension falls back to claude.ai.
+- **claude.ai route.** The extension opens `claude.ai/new`, types the instructions into the message box, pastes the transcript (claude.ai turns a long paste into an attachment), and sends it. If claude.ai first asks you to log in or pass a security check, do that in the same tab within 10 minutes and the summary sends by itself.
+
+## Files
+
+| Path | What it is |
+|---|---|
+| `extension/` | The browser extension (Manifest V3). Load this folder. |
+| `extension/prompt.js` | The summary instructions, shared by every route. |
+| `native_host/` | The helper the browser starts: `yt_claude_host.py` (entry), `host_lib.py` (functions). |
+| `install.py`, `install_lib.py` | Installs and registers the helper; `--uninstall` removes it. |
+| `tools/make_icons.py` | Redraws the icons (needs Pillow). |
+| `tests/` | `pytest tests` for the helper and installer; `node --test tests/extension.test.mjs` for the extension. |
+
+`install.py` copies the helper into `~/.yt-claude-summary/host/` and registers it for every Chromium browser it finds: manifest files under each browser's `NativeMessagingHosts` folder on macOS and Linux, `HKEY_CURRENT_USER` registry keys on Windows. The extension ID is fixed by the `key` in `extension/manifest.json` (`iieedpeopdmggmgeobnfgdifnednfhaa`), so the registration works on every machine without editing anything.
+
+## Troubleshooting
+
+- **Popup says it opens in claude.ai although Claude Code is installed.** Hover over the route text for the helper's error. Re-run `install.py`, then restart the browser.
+- **Check the helper by hand:** `~/.yt-claude-summary/host/yt_claude_host.sh --self-test` (Windows: `%USERPROFILE%\.yt-claude-summary\host\yt_claude_host.bat --self-test`) prints what it detects. Errors go to `~/.yt-claude-summary/host.log`.
+- **Changed the extension's files?** Click the reload arrow on the extension's card in `brave://extensions`. The browser keeps running the old background script until you do.
+- **"No transcript found"** means the video has no captions and no transcript panel. Nothing to summarize from.
+- **A different terminal on Linux:** set `TERMINAL` in the environment the browser starts with.
+
+## Uninstall
+
+`python3 install.py --uninstall` (Windows: `py install.py --uninstall`), then remove the extension from the extensions page. Transcripts stay in `~/.yt-claude-summary/transcripts/` until you delete that folder.
+
+## Development
+
+- Tests: `python -m pytest tests -q` and `node --test tests/extension.test.mjs`.
+- To force the claude.ai route on a machine that has Claude Code, run this in the extension's service worker console: `chrome.storage.local.set({forceRoute: 'browser'})`. Undo it with `chrome.storage.local.remove('forceRoute')`.

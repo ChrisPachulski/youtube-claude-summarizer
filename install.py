@@ -1,0 +1,35 @@
+"""Register the native messaging host so the extension can reach Claude Code and Herdr.
+
+Run once per machine, from a terminal where `claude` (and `herdr`, if used) work:
+
+    python3 install.py              # macOS / Linux
+    py install.py                   # Windows
+    python3 install.py --uninstall  # remove it again
+
+It copies the host into ~/.yt-claude-summary/host, records where claude and
+herdr live, and registers the host with every Chromium browser it finds
+(Chrome, Brave, Edge, Chromium, Vivaldi): manifest files on macOS and Linux,
+HKCU registry keys on Windows. Python standard library only.
+"""
+
+import argparse
+
+import install_lib as lib
+
+###############################################################################
+# Run
+###############################################################################
+
+PARSER = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+PARSER.add_argument("--uninstall", action="store_true", help="remove the host and its browser registrations")
+PARSER.add_argument("--browser-dir", action="append", default=[], help="extra browser user-data folder to register in (macOS/Linux)")
+ARGS = PARSER.parse_args()
+
+if ARGS.uninstall:
+    REMOVED = lib.unregister(ARGS.browser_dir)
+    print("Removed:\n" + ("\n".join(f"  {r}" for r in REMOVED) or "  nothing registered"))
+else:
+    TOOLS = lib.find_tools()
+    MANIFEST_PATH = lib.install_host_files(TOOLS)
+    REGISTERED = lib.register_windows(MANIFEST_PATH) if lib.IS_WINDOWS else lib.register_posix(MANIFEST_PATH, ARGS.browser_dir)
+    lib.report(TOOLS, REGISTERED)

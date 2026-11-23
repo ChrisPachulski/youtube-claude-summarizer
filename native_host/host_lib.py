@@ -1,0 +1,377 @@
+"""Functions of the native messaging host (yt_claude_host.py is the entry point).
+
+The browser starts the host, sends one JSON message per request over stdin
+(4-byte native-endian length prefix, UTF-8 JSON body) and reads the reply from
+stdout in the same framing.
+
+Requests:
+    {"type": "detect"}
+        -> which of Claude Code and Herdr this machine has.
+    {"type": "summarize", "video_id", "title", "bullets", "document"}
+        -> writes the transcript document to disk and opens a Claude Code
+           session on it: a new Herdr workspace when a Herdr server is
+           running, otherwise a new terminal window.
+
+Standard library only, so it runs on any Python 3.10+ on Windows, macOS and Linux.
+"""
+
+import datetime as dt
+import json
+import logging
+import os
+import re
+import shlex
+import shutil
+import struct
+import subprocess
+import sys
+import time
+import traceback
+from pathlib import Path
+
+###############################################################################
+# Constants
+###############################################################################
+
+HOST_NAME = "com.ytclaude.summarizer"
+HOST_VERSION = "1.0.0"
+IS_WINDOWS = sys.platform.startswith("win")
+IS_MAC = sys.platform == "darwin"
+DATA_DIR = Path(os.environ.get("YT_CLAUDE_HOME") or Path.home() / ".yt-claude-summary")
+TRANSCRIPT_DIR = DATA_DIR / "transcripts"
+LAUNCHER_DIR = DATA_DIR / "launchers"
+CONFIG_PATH = Path(__file__).resolve().with_name("config.json")  # written by install.py
+LOG_PATH = DATA_DIR / "host.log"
+MAX_DOCUMENT_CHARS = 8_000_000                                   # far above a 10-hour transcript
+LAUNCHER_MAX_AGE_SECONDS = 24 * 3600
+HERDR_STATUS_TIMEOUT_SECONDS = 8
+HERDR_START_TIMEOUT_MS = 20_000                                  # Claude starts on the prompt at once, so "ready" may never come
+HERDR_AGENT_CHECKS = 10                                          # one per second after a start timeout
+VIDEO_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{11}$")
+SAFE_PROMPT_PATTERN = re.compile(r"^[A-Za-z0-9 ._/:,-]+$")       # nothing cmd.exe or a shell would expand
+HERDR_CALLER_VARS = ("HERDR_ENV", "HERDR_PANE_ID", "HERDR_TAB_ID", "HERDR_WORKSPACE_ID")
+ALLOWED_BULLETS = (5, 10)
+LOGGER = logging.getLogger("yt_claude_host")
+
+###############################################################################
+# Native messaging framing
+###############################################################################
+
+
+def read_message(stream) -> dict | None:
+    header = stream.read(4)
+    if len(header) < 4:
+        return None
+    (length,) = struct.unpack("=I", header)
+    return json.loads(stream.read(length).decode("utf-8"))
+
+
+def write_message(stream, message: dict) -> None:
+    body = json.dumps(message).encode("utf-8")
+    stream.write(struct.pack("=I", len(body)) + body)
+    stream.flush()
+
+
+def set_binary_stdio() -> None:
+    if IS_WINDOWS:
+        import msvcrt
+
+        msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)
+        msvcrt.setmode(sys.stdout.fileno(), os.O_BINARY)
+
+
+###############################################################################
+# Finding executables
+###############################################################################
+
+
+def load_config(path: Path = CONFIG_PATH) -> dict:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def extra_bin_dirs(home: Path | None = None) -> list[Path]:
+    """Install locations a browser-launched process may not have on PATH."""
+    home = home or Path.home()
+    common = [home / ".local" / "bin", home / ".claude" / "local", home / ".npm-global" / "bin", home / ".bun" / "bin", home / ".cargo" / "bin"]
+    if IS_WINDOWS:
+        appdata = Path(os.environ.get("APPDATA", home / "AppData" / "Roaming"))
+        localappdata = Path(os.environ.get("LOCALAPPDATA", home / "AppData" / "Local"))
+        return [*common, appdata / "npm", localappdata / "Programs" / "claude", localappdata / "Microsoft" / "WindowsApps"]
+    return [*common, Path("/opt/homebrew/bin"), Path("/usr/local/bin"), Path("/usr/bin"), Path("/snap/bin"), Path("/home/linuxbrew/.linuxbrew/bin")]
+
+
+def augmented_path(base_path: str, extras: list[Path]) -> str:
+    parts = [p for p in base_path.split(os.pathsep) if p]
+    return os.pathsep.join(parts + [str(d) for d in extras if str(d) not in parts])
+
+
+def login_shell_path() -> str | None:
+    """PATH as the user's interactive login shell sees it (macOS and Linux only)."""
+    shell = os.environ.get("SHELL") or ("/bin/zsh" if IS_MAC else "/bin/bash")
+    if IS_WINDOWS or not Path(shell).exists():
+        return None
+    try:
+        out = subprocess.run([shell, "-ilc", "printf '__YTPATH__%s__YTPATH__' \"$PATH\""], capture_output=True, text=True, timeout=8, stdin=subprocess.DEVNULL, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(r"__YTPATH__(.*?)__YTPATH__", out.stdout, re.DOTALL)
+    return match.group(1) if match else None
+
+
+def find_executable(name: str, hint: str | None, search_path: str) -> str | None:
+    if hint and Path(hint).is_file():
+        return hint
+    found = shutil.which(name, path=search_path)
+    if found:
+        return found
+    shell_path = login_shell_path()
+    return shutil.which(name, path=shell_path) if shell_path else None
+
+
+def tool_environment(search_path: str) -> dict:
+    """Environment for child tools: full PATH, and no inherited Herdr pane context."""
+    env = {k: v for k, v in os.environ.items() if k not in HERDR_CALLER_VARS}
+    return {**env, "PATH": search_path}
+
+
+###############################################################################
+# Detection
+###############################################################################
+
+
+def herdr_server_running(herdr: str, env: dict) -> bool:
+    try:
+        out = subprocess.run([herdr, "status", "--json"], capture_output=True, text=True, timeout=HERDR_STATUS_TIMEOUT_SECONDS, env=env, stdin=subprocess.DEVNULL, check=False)
+        status = json.loads(out.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+    server = status.get("server", {})
+    return bool(server.get("running")) and server.get("compatible", True) is not False
+
+
+def detect(config: dict) -> dict:
+    search_path = augmented_path(os.environ.get("PATH", ""), extra_bin_dirs())
+    env = tool_environment(search_path)
+    claude = find_executable("claude", config.get("claude_path"), search_path)
+    herdr = find_executable("herdr", config.get("herdr_path"), search_path)
+    running = bool(herdr) and herdr_server_running(herdr, env)
+    return {"ok": True, "host_version": HOST_VERSION, "platform": sys.platform, "claude_path": claude, "herdr_path": herdr, "herdr_running": running, "data_dir": str(DATA_DIR), "env": env}
+
+
+def public_detection(found: dict) -> dict:
+    return {k: v for k, v in found.items() if k != "env"}
+
+
+###############################################################################
+# Transcript file and prompt
+###############################################################################
+
+
+def validate_job(message: dict) -> dict:
+    video_id = str(message.get("video_id", ""))
+    bullets = int(message.get("bullets", 5))
+    document = str(message.get("document", ""))
+    if not VIDEO_ID_PATTERN.match(video_id):
+        raise ValueError(f"bad video id: {video_id!r}")
+    if bullets not in ALLOWED_BULLETS:
+        raise ValueError(f"bullets must be one of {ALLOWED_BULLETS}, got {bullets}")
+    if not document.strip() or len(document) > MAX_DOCUMENT_CHARS:
+        raise ValueError(f"document empty or too long ({len(document)} chars)")
+    return {"video_id": video_id, "bullets": bullets, "document": document, "title": str(message.get("title", ""))[:200]}
+
+
+def write_transcript(job: dict, now: dt.datetime) -> Path:
+    TRANSCRIPT_DIR.mkdir(parents=True, exist_ok=True)
+    path = TRANSCRIPT_DIR / f"{now:%Y-%m-%d_%H%M%S}_{job['video_id']}.md"
+    path.write_text(job["document"], encoding="utf-8")
+    return path
+
+
+def cli_prompt(relative_file: str, bullets: int) -> str:
+    prompt = f"Summarize the YouTube video in {relative_file} in exactly {bullets} bullet points. Read that file first: it holds the instructions, the video details and the transcript."
+    if not SAFE_PROMPT_PATTERN.match(prompt):
+        raise ValueError(f"prompt has characters a shell could expand: {prompt!r}")
+    return prompt
+
+
+def workspace_label(title: str) -> str:
+    clean = re.sub(r"\s+", " ", title).strip() or "video"
+    return f"YT: {clean[:40]}"
+
+
+def agent_name(video_id: str, now: dt.datetime) -> str:
+    """Herdr agent names match [a-z][a-z0-9_-]{0,31}."""
+    slug = re.sub(r"[^a-z0-9]", "", video_id.lower())[:11]
+    return f"yt-{slug}-{now:%H%M%S}"
+
+
+###############################################################################
+# Herdr route
+###############################################################################
+
+
+def run_herdr(herdr: str, args: list[str], env: dict, timeout: float) -> dict:
+    out = subprocess.run([herdr, *args], capture_output=True, text=True, timeout=timeout, env=env, stdin=subprocess.DEVNULL, check=False)
+    text = (out.stdout or out.stderr or "").strip()
+    try:
+        return json.loads(text.splitlines()[-1]) if text else {}
+    except ValueError:
+        return {"error": {"code": "unparsed", "message": text[:500]}}
+
+
+def pane_agent(herdr: str, pane_id: str, env: dict) -> dict:
+    return run_herdr(herdr, ["pane", "get", pane_id], env, 10).get("result", {}).get("pane", {})
+
+
+def claude_in_pane(herdr: str, pane_id: str, env: dict) -> bool:
+    """After a start timeout: Claude is running if Herdr sees it in the pane within a few seconds."""
+    for _ in range(HERDR_AGENT_CHECKS):
+        if pane_agent(herdr, pane_id, env).get("agent") == "claude":
+            return True
+        time.sleep(1)
+    return False
+
+
+def launch_herdr(found: dict, job: dict, prompt: str, now: dt.datetime) -> dict:
+    herdr, env = found["herdr_path"], found["env"]
+    created = run_herdr(herdr, ["workspace", "create", "--cwd", str(DATA_DIR), "--label", workspace_label(job["title"]), "--focus"], env, 20)
+    pane_id = created.get("result", {}).get("root_pane", {}).get("pane_id")
+    workspace_id = created.get("result", {}).get("workspace", {}).get("workspace_id")
+    if not pane_id:
+        raise RuntimeError(f"herdr workspace create failed: {created}")
+    name = agent_name(job["video_id"], now)
+    started = run_herdr(herdr, ["agent", "start", name, "--kind", "claude", "--pane", pane_id, "--timeout", str(HERDR_START_TIMEOUT_MS), "--", prompt], env, HERDR_START_TIMEOUT_MS / 1000 + 15)
+    error = started.get("error", {}).get("code")
+    if error and not claude_in_pane(herdr, pane_id, env):
+        run_herdr(herdr, ["workspace", "close", workspace_id], env, 15)
+        raise RuntimeError(f"herdr agent start failed: {started}")
+    if error == "timeout":
+        run_herdr(herdr, ["agent", "rename", pane_id, name], env, 10)  # a start timeout drops the name
+    blocked = error == "agent_not_ready" or pane_agent(herdr, pane_id, env).get("agent_status") == "blocked"
+    note = "Claude is waiting on a prompt in the new workspace (first run: trust the folder)." if blocked else "Claude is summarizing in the new workspace."
+    run_herdr(herdr, ["notification", "show", "YouTube summary started", "--body", workspace_label(job["title"]), "--sound", "none"], env, 10)
+    return {"route": "herdr", "workspace_label": workspace_label(job["title"]), "workspace_id": workspace_id, "pane_id": pane_id, "agent": name, "blocked": blocked, "message": note}
+
+
+###############################################################################
+# Terminal route
+###############################################################################
+
+
+def posix_launcher(claude: str, cwd: Path, prompt: str) -> str:
+    return "\n".join(["#!/bin/bash", f"cd {shlex.quote(str(cwd))} || exit 1", f"{shlex.quote(claude)} {shlex.quote(prompt)}", 'exec "${SHELL:-/bin/bash}" -l', ""])
+
+
+def windows_launcher(claude: str, cwd: Path, prompt: str) -> str:
+    return "\r\n".join(["@echo off", "title YouTube summary", f'cd /d "{cwd}"', f'call "{claude}" "{prompt}"', ""])
+
+
+def write_launcher(content: str, suffix: str, now: dt.datetime) -> Path:
+    LAUNCHER_DIR.mkdir(parents=True, exist_ok=True)
+    path = LAUNCHER_DIR / f"{now:%Y-%m-%d_%H%M%S}{suffix}"
+    path.write_text(content, encoding="utf-8", newline="")
+    path.chmod(0o755)
+    return path
+
+
+def prune_launchers(now_epoch: float) -> None:
+    for old in LAUNCHER_DIR.glob("*") if LAUNCHER_DIR.exists() else []:
+        if now_epoch - old.stat().st_mtime > LAUNCHER_MAX_AGE_SECONDS:
+            old.unlink(missing_ok=True)
+
+
+def detached_popen(argv: list[str], env: dict, cwd: Path) -> None:
+    """Start a process that outlives this host and never touches its stdio pipes."""
+    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "cwd": str(cwd), "env": env}
+    if not IS_WINDOWS:
+        subprocess.Popen(argv, start_new_session=True, **quiet)
+        return
+    flags = subprocess.CREATE_NEW_CONSOLE | subprocess.CREATE_NEW_PROCESS_GROUP
+    try:
+        subprocess.Popen(argv, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **quiet)
+    except OSError:  # job object forbids breakaway
+        subprocess.Popen(argv, creationflags=flags, **quiet)
+
+
+def linux_terminal_commands(script: str, env: dict) -> list[list[str]]:
+    """Candidate terminal launch commands, most specific first."""
+    run = ["bash", script]
+    preferred = env.get("TERMINAL")
+    table = [
+        ("x-terminal-emulator", ["-e", *run]),
+        ("gnome-terminal", ["--", *run]),
+        ("konsole", ["-e", *run]),
+        ("xfce4-terminal", ["-x", *run]),
+        ("kitty", run),
+        ("alacritty", ["-e", *run]),
+        ("wezterm", ["start", "--", *run]),
+        ("foot", run),
+        ("tilix", ["-e", *run]),
+        ("terminator", ["-x", *run]),
+        ("xterm", ["-e", *run]),
+    ]
+    ordered = ([(preferred, ["-e", *run])] if preferred else []) + table
+    return [[found, *args] for name, args in ordered if (found := shutil.which(name, path=env["PATH"]))]
+
+
+def launch_terminal(found: dict, prompt: str, now: dt.datetime) -> dict:
+    claude, env = found["claude_path"], found["env"]
+    prune_launchers(time.time())
+    if IS_WINDOWS:
+        script = write_launcher(windows_launcher(claude, DATA_DIR, prompt), ".cmd", now)
+        wt = shutil.which("wt.exe", path=env["PATH"]) or shutil.which("wt", path=env["PATH"])
+        argv = [wt, "-d", str(DATA_DIR), "cmd.exe", "/k", str(script)] if wt else ["cmd.exe", "/k", str(script)]
+        detached_popen(argv, env, DATA_DIR)
+        return {"route": "terminal", "terminal": "Windows Terminal" if wt else "Command Prompt", "message": "Claude Code opened in a new terminal window."}
+    script = write_launcher(posix_launcher(claude, DATA_DIR, prompt), ".command" if IS_MAC else ".sh", now)
+    if IS_MAC:
+        detached_popen(["open", "-a", "Terminal", str(script)], env, DATA_DIR)
+        return {"route": "terminal", "terminal": "Terminal", "message": "Claude Code opened in a new Terminal window."}
+    candidates = linux_terminal_commands(str(script), env)
+    if not candidates:
+        raise RuntimeError("no terminal emulator found; set $TERMINAL or install one (gnome-terminal, konsole, xterm, ...)")
+    detached_popen(candidates[0], env, DATA_DIR)
+    return {"route": "terminal", "terminal": Path(candidates[0][0]).name, "message": "Claude Code opened in a new terminal window."}
+
+
+###############################################################################
+# Request handling
+###############################################################################
+
+
+def summarize(message: dict, config: dict, now: dt.datetime) -> dict:
+    found = detect(config)
+    if not found["claude_path"]:
+        return {"ok": False, "reason": "no-claude", "message": "Claude Code is not installed on this machine.", "detect": public_detection(found)}
+    job = validate_job(message)
+    path = write_transcript(job, now)
+    prompt = cli_prompt(path.relative_to(DATA_DIR).as_posix(), job["bullets"])
+    launched = launch_herdr(found, job, prompt, now) if found["herdr_running"] and not message.get("no_herdr") else launch_terminal(found, prompt, now)
+    return {"ok": True, **launched, "transcript_path": str(path), "detect": public_detection(found)}
+
+
+def handle(message: dict, config: dict) -> dict:
+    kind = message.get("type")
+    if kind == "detect":
+        return public_detection(detect(config))
+    if kind == "summarize":
+        return summarize(message, config, dt.datetime.now().astimezone())
+    if kind == "ping":
+        return {"ok": True, "host_version": HOST_VERSION}
+    return {"ok": False, "reason": "bad-request", "message": f"unknown request type {kind!r}"}
+
+
+def safe_handle(message: dict, config: dict) -> dict:
+    try:
+        return handle(message, config)
+    except Exception as exc:  # noqa: BLE001 -- every failure goes back to the extension
+        LOGGER.error("request %s failed\n%s", message.get("type"), traceback.format_exc())
+        return {"ok": False, "reason": "host-error", "message": str(exc)}
+
+
+def serve(stdin, stdout, config: dict) -> None:
+    while (message := read_message(stdin)) is not None:
+        write_message(stdout, safe_handle(message, config))

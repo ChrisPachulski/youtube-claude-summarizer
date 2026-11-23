@@ -1,0 +1,2 @@
+# Chrome extension public key (pins the extension ID); not a secret. Allowlisted by Chris 2026-11-23.
+extension/manifest.json:generic-api-key:6

@@ -1,0 +1,303 @@
+"""Tests for native_host/yt_claude_host.py. Herdr and terminals are mocked; one test runs the real host process."""
+
+import datetime as dt
+import importlib.util
+import io
+import json
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_DIR = Path(__file__).resolve().parent.parent
+HOST_PATH = REPO_DIR / "native_host" / "host_lib.py"
+ENTRY_PATH = REPO_DIR / "native_host" / "yt_claude_host.py"
+NOW = dt.datetime(2026, 11, 23, 13, 21, 40, tzinfo=dt.UTC)
+DOC = "# YouTube transcript: T\n\n## Task\n\nSummarize this YouTube video in exactly 5 bullet points.\n\n## Transcript\n\n[00:00] hi\n"
+
+
+def load_host():
+    spec = importlib.util.spec_from_file_location("host_lib", HOST_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    module = load_host()
+    monkeypatch.setattr(module, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(module, "TRANSCRIPT_DIR", tmp_path / "transcripts")
+    monkeypatch.setattr(module, "LAUNCHER_DIR", tmp_path / "launchers")
+    return module
+
+
+def frame(message: dict) -> bytes:
+    body = json.dumps(message).encode()
+    return struct.pack("=I", len(body)) + body
+
+
+def unframe(raw: bytes) -> list[dict]:
+    out, i = [], 0
+    while i < len(raw):
+        (n,) = struct.unpack("=I", raw[i : i + 4])
+        out.append(json.loads(raw[i + 4 : i + 4 + n]))
+        i += 4 + n
+    return out
+
+
+def found(tmp_path: Path, herdr_running: bool = True) -> dict:
+    return {"ok": True, "claude_path": "/bin/claude", "herdr_path": "/bin/herdr", "herdr_running": herdr_running, "env": {"PATH": "/usr/bin"}, "data_dir": str(tmp_path)}
+
+
+def test_serve_answers_every_framed_message_in_order(host):
+    stdin = io.BytesIO(frame({"type": "ping"}) + frame({"type": "nope"}))
+    stdout = io.BytesIO()
+    host.serve(stdin, stdout, {})
+    replies = unframe(stdout.getvalue())
+    assert replies[0] == {"ok": True, "host_version": host.HOST_VERSION}
+    assert replies[1]["reason"] == "bad-request"
+
+
+def test_read_message_returns_none_at_end_of_stream(host):
+    assert host.read_message(io.BytesIO(b"")) is None
+
+
+@pytest.mark.parametrize(
+    ("message", "error"),
+    [
+        ({"video_id": "short", "bullets": 5, "document": DOC}, "bad video id"),
+        ({"video_id": "zjkBMFhNj_g", "bullets": 7, "document": DOC}, "bullets must be"),
+        ({"video_id": "zjkBMFhNj_g", "bullets": 5, "document": "  "}, "document empty"),
+    ],
+)
+def test_validate_job_rejects_bad_input(host, message, error):
+    with pytest.raises(ValueError, match=error):
+        host.validate_job(message)
+
+
+def test_cli_prompt_is_safe_for_every_shell(host):
+    prompt = host.cli_prompt("transcripts/2026-11-23_132140_zjkBMFhNj_g.md", 10)
+    assert "exactly 10 bullet points" in prompt
+    assert host.SAFE_PROMPT_PATTERN.match(prompt)
+
+
+def test_cli_prompt_refuses_shell_metacharacters(host):
+    with pytest.raises(ValueError, match="shell could expand"):
+        host.cli_prompt('transcripts/a"&b.md', 5)
+
+
+def test_agent_name_matches_herdr_rule(host):
+    name = host.agent_name("zjkBMFhNj_g", NOW)
+    assert name == "yt-zjkbmfhnjg-132140"
+    assert len(name) <= 32 and name[0].isalpha() and name == name.lower()
+
+
+def test_workspace_label_is_short_and_single_line(host):
+    assert host.workspace_label("A\n  very   long " + "x" * 80) == "YT: " + ("A very long " + "x" * 80)[:40]
+
+
+def test_write_transcript_names_file_by_time_and_video(host, tmp_path):
+    path = host.write_transcript({"video_id": "zjkBMFhNj_g", "document": DOC}, NOW)
+    assert path == tmp_path / "transcripts" / "2026-11-23_132140_zjkBMFhNj_g.md"
+    assert path.read_text(encoding="utf-8") == DOC
+
+
+def test_posix_launcher_quotes_paths_with_spaces(host):
+    script = host.posix_launcher("/Users/a b/claude", Path("/Users/a b/.yt"), "Summarize it")
+    assert "cd '/Users/a b/.yt' || exit 1" in script
+    assert "'/Users/a b/claude' 'Summarize it'" in script
+
+
+def test_windows_launcher_uses_call_and_crlf(host):
+    script = host.windows_launcher(r"C:\Users\x\.local\bin\claude.exe", Path(r"C:\Users\x\.yt-claude-summary"), "Summarize it")
+    assert script.split("\r\n")[3] == r'call "C:\Users\x\.local\bin\claude.exe" "Summarize it"'
+    assert "\n" not in script.replace("\r\n", "")
+
+
+def test_linux_terminal_prefers_terminal_env(host, monkeypatch):
+    available = {"myterm": "/opt/myterm", "xterm": "/usr/bin/xterm"}
+    monkeypatch.setattr(host.shutil, "which", lambda name, path=None: available.get(name))
+    commands = host.linux_terminal_commands("/tmp/s.sh", {"PATH": "/usr/bin", "TERMINAL": "myterm"})
+    assert commands[0] == ["/opt/myterm", "-e", "bash", "/tmp/s.sh"]
+    assert commands[-1] == ["/usr/bin/xterm", "-e", "bash", "/tmp/s.sh"]
+
+
+def test_herdr_status_json_decides_running(host, monkeypatch):
+    payload = {"server": {"status": "running", "running": True, "compatible": True}}
+    monkeypatch.setattr(host.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(payload), ""))
+    assert host.herdr_server_running("/bin/herdr", {})
+    payload["server"]["running"] = False
+    assert not host.herdr_server_running("/bin/herdr", {})
+
+
+def herdr_stub(start_reply: dict, pane_agent: str | None):
+    calls = []
+
+    def run_herdr(_herdr, args, _env, _timeout):
+        calls.append(args)
+        if args[:2] == ["workspace", "create"]:
+            return {"result": {"root_pane": {"pane_id": "w1:p1"}, "workspace": {"workspace_id": "w1"}}}
+        if args[:2] == ["agent", "start"]:
+            return start_reply
+        if args[:2] == ["pane", "get"]:
+            return {"result": {"pane": {"agent": pane_agent, "agent_status": "working"}}}
+        return {"result": {"type": "ok"}}
+
+    return run_herdr, calls
+
+
+JOB = {"video_id": "zjkBMFhNj_g", "title": "Intro to LLMs", "bullets": 5, "document": DOC}
+
+
+def test_launch_herdr_passes_prompt_as_claude_argument(host, tmp_path, monkeypatch):
+    run_herdr, calls = herdr_stub({"result": {"type": "agent_started"}}, "claude")
+    monkeypatch.setattr(host, "run_herdr", run_herdr)
+    result = host.launch_herdr(found(tmp_path), JOB, "Summarize it", NOW)
+    start = next(c for c in calls if c[:2] == ["agent", "start"])
+    assert start[-2:] == ["--", "Summarize it"] and "--kind" in start
+    assert result["route"] == "herdr" and not result["blocked"]
+
+
+def test_launch_herdr_treats_start_timeout_as_success_when_claude_runs(host, tmp_path, monkeypatch):
+    run_herdr, calls = herdr_stub({"error": {"code": "timeout"}}, "claude")
+    monkeypatch.setattr(host, "run_herdr", run_herdr)
+    assert host.launch_herdr(found(tmp_path), JOB, "Summarize it", NOW)["route"] == "herdr"
+    assert not any(c[:2] == ["workspace", "close"] for c in calls)
+    assert ["agent", "rename", "w1:p1", "yt-zjkbmfhnjg-132140"] in calls
+
+
+def test_launch_herdr_closes_its_workspace_when_claude_never_appears(host, tmp_path, monkeypatch):
+    run_herdr, calls = herdr_stub({"error": {"code": "timeout"}}, None)
+    monkeypatch.setattr(host, "run_herdr", run_herdr)
+    monkeypatch.setattr(host.time, "sleep", lambda _s: None)
+    with pytest.raises(RuntimeError, match="agent start failed"):
+        host.launch_herdr(found(tmp_path), JOB, "Summarize it", NOW)
+    assert ["workspace", "close", "w1"] in calls
+
+
+def test_launch_herdr_reports_trust_prompt_as_blocked(host, tmp_path, monkeypatch):
+    run_herdr, _calls = herdr_stub({"error": {"code": "agent_not_ready"}}, "claude")
+    monkeypatch.setattr(host, "run_herdr", run_herdr)
+    result = host.launch_herdr(found(tmp_path), JOB, "Summarize it", NOW)
+    assert result["blocked"] and "trust the folder" in result["message"]
+
+
+def test_summarize_without_claude_tells_extension_to_use_browser(host, tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "detect", lambda _c: {**found(tmp_path), "claude_path": None})
+    reply = host.summarize({"type": "summarize", **JOB}, {}, NOW)
+    assert reply == {**reply, "ok": False, "reason": "no-claude"}
+    assert "env" not in reply["detect"]
+
+
+def test_summarize_uses_terminal_when_herdr_is_not_running(host, tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "detect", lambda _c: found(tmp_path, herdr_running=False))
+    seen = {}
+    monkeypatch.setattr(host, "launch_terminal", lambda f, prompt, now: seen.update(prompt=prompt) or {"route": "terminal", "terminal": "Terminal"})
+    reply = host.summarize({"type": "summarize", **JOB}, {}, NOW)
+    assert reply["ok"] and reply["route"] == "terminal"
+    assert "transcripts/2026-11-23_132140_zjkBMFhNj_g.md" in seen["prompt"]
+
+
+def test_tool_environment_drops_caller_herdr_context(host, monkeypatch):
+    monkeypatch.setenv("HERDR_PANE_ID", "w9:p9")
+    monkeypatch.setenv("HERDR_ENV", "1")
+    env = host.tool_environment("/x")
+    assert "HERDR_PANE_ID" not in env and "HERDR_ENV" not in env and env["PATH"] == "/x"
+
+
+def test_find_executable_uses_config_hint_first(host, tmp_path):
+    binary = tmp_path / "claude"
+    binary.write_text("")
+    assert host.find_executable("claude", str(binary), "") == str(binary)
+
+
+def test_real_host_process_answers_ping_over_stdio(tmp_path):
+    """Runs the entry script, which imports host_lib from its own folder."""
+    env = {"YT_CLAUDE_HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "SYSTEMROOT": "C:\\Windows"}
+    out = subprocess.run([sys.executable, str(ENTRY_PATH), "chrome-extension://iieedpeopdmggmgeobnfgdifnednfhaa/"], input=frame({"type": "ping"}), capture_output=True, env=env, timeout=30, check=False)
+    assert unframe(out.stdout) == [{"ok": True, "host_version": "1.0.0"}]
+
+
+###############################################################################
+# Windows and Linux branches, simulated on any OS
+###############################################################################
+
+
+@pytest.fixture
+def popen_log(host, monkeypatch):
+    calls = []
+
+    def fake_popen(argv, **kwargs):
+        calls.append({"argv": argv, **kwargs})
+
+    monkeypatch.setattr(host.subprocess, "Popen", fake_popen)
+    for name, value in (("CREATE_NEW_CONSOLE", 0x10), ("CREATE_NEW_PROCESS_GROUP", 0x200), ("CREATE_BREAKAWAY_FROM_JOB", 0x1000000)):
+        monkeypatch.setattr(host.subprocess, name, value, raising=False)
+    return calls
+
+
+def test_windows_terminal_route_uses_windows_terminal_with_breakaway(host, tmp_path, monkeypatch, popen_log):
+    monkeypatch.setattr(host, "IS_WINDOWS", True)
+    monkeypatch.setattr(host, "IS_MAC", False)
+    monkeypatch.setattr(host.shutil, "which", lambda name, path=None: r"C:\Users\x\AppData\Local\Microsoft\WindowsApps\wt.exe" if name == "wt.exe" else None)
+    result = host.launch_terminal({**found(tmp_path), "claude_path": r"C:\Users\x\.local\bin\claude.exe"}, "Summarize it", NOW)
+    call = popen_log[0]
+    assert result["terminal"] == "Windows Terminal"
+    assert call["argv"][1:5] == ["-d", str(tmp_path), "cmd.exe", "/k"] and call["argv"][5].endswith(".cmd")
+    assert call["creationflags"] & 0x1000000
+    assert call["stdout"] is host.subprocess.DEVNULL
+
+
+def test_windows_terminal_route_retries_without_breakaway(host, tmp_path, monkeypatch, popen_log):
+    monkeypatch.setattr(host, "IS_WINDOWS", True)
+    monkeypatch.setattr(host.shutil, "which", lambda name, path=None: None)
+    attempts = []
+
+    def picky_popen(argv, **kwargs):
+        attempts.append(kwargs["creationflags"])
+        if kwargs["creationflags"] & 0x1000000:
+            raise PermissionError(5, "Access is denied")
+
+    monkeypatch.setattr(host.subprocess, "Popen", picky_popen)
+    result = host.launch_terminal({**found(tmp_path), "claude_path": r"C:\c\claude.exe"}, "Summarize it", NOW)
+    assert result["terminal"] == "Command Prompt"
+    assert attempts == [0x10 | 0x200 | 0x1000000, 0x10 | 0x200]
+
+
+def test_linux_terminal_route_runs_launcher_in_first_terminal(host, tmp_path, monkeypatch, popen_log):
+    monkeypatch.setattr(host, "IS_WINDOWS", False)
+    monkeypatch.setattr(host, "IS_MAC", False)
+    monkeypatch.setattr(host.shutil, "which", lambda name, path=None: "/usr/bin/gnome-terminal" if name == "gnome-terminal" else None)
+    result = host.launch_terminal(found(tmp_path, herdr_running=False), "Summarize it", NOW)
+    argv = popen_log[0]["argv"]
+    assert result["terminal"] == "gnome-terminal"
+    assert argv[:3] == ["/usr/bin/gnome-terminal", "--", "bash"] and argv[3].endswith(".sh")
+    assert popen_log[0]["start_new_session"] is True
+    assert "/bin/claude 'Summarize it'" in Path(argv[3]).read_text()
+
+
+def test_linux_without_any_terminal_raises(host, tmp_path, monkeypatch, popen_log):
+    monkeypatch.setattr(host, "IS_WINDOWS", False)
+    monkeypatch.setattr(host, "IS_MAC", False)
+    monkeypatch.setattr(host.shutil, "which", lambda name, path=None: None)
+    with pytest.raises(RuntimeError, match="no terminal emulator"):
+        host.launch_terminal(found(tmp_path), "Summarize it", NOW)
+
+
+def test_mac_terminal_route_opens_terminal_app(host, tmp_path, monkeypatch, popen_log):
+    monkeypatch.setattr(host, "IS_WINDOWS", False)
+    monkeypatch.setattr(host, "IS_MAC", True)
+    host.launch_terminal(found(tmp_path), "Summarize it", NOW)
+    argv = popen_log[0]["argv"]
+    assert argv[:3] == ["open", "-a", "Terminal"] and argv[3].endswith(".command")
+
+
+def test_windows_extra_bin_dirs_cover_native_and_npm_installs(host, tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "IS_WINDOWS", True)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    dirs = host.extra_bin_dirs(tmp_path)
+    assert tmp_path / ".local" / "bin" in dirs
+    assert tmp_path / "Roaming" / "npm" in dirs
