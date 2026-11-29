@@ -1,11 +1,17 @@
 // Service worker: picks the route and runs a summary.
 //
-// Route, decided per request through the native host (native_host/yt_claude_host.py):
-//   herdr    - Claude Code installed and a Herdr server running: new Herdr workspace.
-//   terminal - Claude Code installed, no Herdr: new terminal window running Claude Code.
-//   browser  - no native host or no Claude Code: new claude.ai conversation.
+// Routes. The popup's Web / App / Code / Herdr toggle picks one (stored per machine);
+// a route this machine cannot use falls back to the automatic choice, which is the
+// first of herdr, terminal, browser that the native host (native_host/) reports:
+//   herdr    - Claude Code installed and a Herdr server running: a new tab in the one
+//              Herdr workspace every summary shares.
+//   terminal - Claude Code installed: new terminal window running Claude Code.
+//   app      - Claude desktop app installed: the helper opens a new chat through the
+//              app's claude:// link with the message filled in; a transcript too long for
+//              the link goes on the clipboard (browser API, the same on every OS).
+//   browser  - always: new claude.ai conversation. Every other route falls back to it.
 
-import { buildBrowserParts, buildDocument, DEFAULT_BULLETS, BULLET_OPTIONS } from './prompt.js';
+import { appHandoff, buildBrowserParts, buildDocument, CUSTOM, DEFAULT_BULLETS, isLength } from './prompt.js';
 
 const HOST_NAME = 'com.ytclaude.summarizer';
 const DETECT_TIMEOUT_MS = 20000;
@@ -14,11 +20,15 @@ const SUMMARIZE_TIMEOUT_MS = 120000;
 const JOB_TTL_MS = 10 * 60 * 1000;
 const YT_VIDEO_URL = /^https:\/\/(www|m)\.youtube\.com\/(watch\?|shorts\/|live\/)/;
 
+export const ROUTES = ['browser', 'app', 'terminal', 'herdr'];
 const ROUTE_LABELS = {
-  herdr: 'Claude Code in a new Herdr workspace',
+  herdr: 'Claude Code in a new tab of the Herdr workspace "YouTube summaries"',
   terminal: 'Claude Code in a new terminal window',
+  app: 'a new chat in the Claude app',
   browser: 'a new claude.ai conversation',
 };
+// Oldest helper that understands routes, custom prompts and the app.
+const MIN_HOST_VERSION = '1.1.0';
 
 export function isVideoUrl(url) {
   return YT_VIDEO_URL.test(url || '');
@@ -53,21 +63,90 @@ export function routeFromDetection(found) {
   return found.herdr_running ? 'herdr' : 'terminal';
 }
 
+export function availableRoutes(found) {
+  const ok = Boolean(found?.ok);
+  return {
+    browser: true,
+    app: ok && Boolean(found.claude_app),
+    terminal: ok && Boolean(found.claude_path),
+    herdr: ok && Boolean(found.claude_path) && Boolean(found.herdr_running),
+  };
+}
+
+// The stored choice when this machine can use it, else the automatic route.
+export function pickRoute(available, preference, automatic) {
+  return ROUTES.includes(preference) && available[preference] ? preference : automatic;
+}
+
+export function olderVersion(version, minimum) {
+  const parts = (v) => String(v || '0').split('.').map((n) => Number(n) || 0);
+  const [a, b] = [parts(version), parts(minimum)];
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) < (b[i] || 0);
+  }
+  return false;
+}
+
 async function detectRoute() {
+  const { forceRoute, route: preference } = await chrome.storage.local.get(['forceRoute', 'route']);
+  const finish = (r) => ({ ...r, preference: preference || null, chosen: pickRoute(r.available, preference, r.route) });
   // Developer override, see README.
-  const { forceRoute } = await chrome.storage.local.get('forceRoute');
-  if (forceRoute === 'browser') return { route: 'browser', host: false, error: 'forced to claude.ai by forceRoute' };
+  if (forceRoute === 'browser') return finish({ route: 'browser', available: availableRoutes(null), host: false, error: 'forced to claude.ai by forceRoute' });
   try {
     const found = await nativeRequest({ type: 'detect' }, DETECT_TIMEOUT_MS);
-    return { route: routeFromDetection(found), host: true, detect: found };
+    return finish({ route: routeFromDetection(found), available: availableRoutes(found), host: true, detect: found, helperOutdated: olderVersion(found?.host_version, MIN_HOST_VERSION) });
   } catch (err) {
-    return { route: 'browser', host: false, error: err.message };
+    return finish({ route: 'browser', available: availableRoutes(null), host: false, error: err.message });
   }
 }
 
-async function getBullets() {
+async function getLength() {
   const { bullets } = await chrome.storage.sync.get({ bullets: DEFAULT_BULLETS });
-  return BULLET_OPTIONS.includes(bullets) ? bullets : DEFAULT_BULLETS;
+  return isLength(bullets) ? bullets : DEFAULT_BULLETS;
+}
+
+async function getCustomPrompt() {
+  const { customPrompt } = await chrome.storage.sync.get({ customPrompt: '' });
+  return typeof customPrompt === 'string' ? customPrompt : '';
+}
+
+export function lengthWords(length) {
+  return length === CUSTOM ? 'Custom-prompt' : `${length}-bullet`;
+}
+
+// ---- clipboard, for the Claude app route ----
+
+// Same browser APIs on Windows, macOS and Linux. Chrome 157+ lets a service worker with
+// "clipboardWrite" write directly; earlier versions need an offscreen document (Chrome
+// docs, chrome.offscreen). Returns which path copied the text.
+const OFFSCREEN_URL = 'offscreen.html';
+
+export async function copyToClipboard(text) {
+  if (globalThis.navigator?.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return 'service-worker';
+    } catch { /* Chrome 156 or earlier: use the offscreen document */ }
+  }
+  const url = chrome.runtime.getURL(OFFSCREEN_URL);
+  const open = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'], documentUrls: [url] });
+  if (!open.length) {
+    await chrome.offscreen.createDocument({ url: OFFSCREEN_URL, reasons: ['CLIPBOARD'], justification: 'Copy the summary prompt for the Claude desktop app.' });
+  }
+  try {
+    const reply = await chrome.runtime.sendMessage({ type: 'offscreen-copy', text });
+    if (!reply?.ok) throw new Error(reply?.error || 'Could not copy the prompt to the clipboard.');
+    return 'offscreen';
+  } finally {
+    await chrome.offscreen.closeDocument().catch(() => {});
+  }
+}
+
+async function openClaudeApp(video, length, customPrompt) {
+  const { prefill, clipboard } = appHandoff(video, length, customPrompt);
+  if (clipboard) await copyToClipboard(clipboard);
+  const reply = await nativeRequest({ type: 'open-app', prefill }, DETECT_TIMEOUT_MS);
+  return { ...reply, pasteNeeded: Boolean(clipboard) };
 }
 
 // ---- status reporting: popup (if open), badge, and a notification for the end state ----
@@ -134,10 +213,10 @@ export async function sweepJobs(now = Date.now()) {
   return stale;
 }
 
-async function openClaudeWeb(video, bullets) {
+async function openClaudeWeb(video, length, customPrompt) {
   await sweepJobs();
   const token = crypto.randomUUID();
-  const job = { ...buildBrowserParts(video, bullets), created: Date.now(), title: video.title };
+  const job = { ...buildBrowserParts(video, length, customPrompt), created: Date.now(), title: video.title };
   await chrome.storage.session.set({ [`job:${token}`]: job });
   const tab = await chrome.tabs.create({ url: `https://claude.ai/new#yt-claude=${token}`, active: true });
   await chrome.windows.update(tab.windowId, { focused: true, drawAttention: true }).catch(() => {});
@@ -170,7 +249,8 @@ async function finishJob(token, tabId) {
 
 let running = false;
 
-async function summarizeTab(tab, bulletsOverride) {
+// options: bullets (5, 10 or 'custom'), customPrompt, route; each falls back to the stored choice.
+async function summarizeTab(tab, options = {}) {
   if (running) return { ok: false, message: 'A summary is already starting.' };
   if (!tab || !isVideoUrl(tab.url)) {
     failed('Open a YouTube video first.');
@@ -178,22 +258,38 @@ async function summarizeTab(tab, bulletsOverride) {
   }
   running = true;
   try {
-    const bullets = BULLET_OPTIONS.includes(bulletsOverride) ? bulletsOverride : await getBullets();
+    const length = isLength(options.bullets) ? options.bullets : await getLength();
+    const customPrompt = typeof options.customPrompt === 'string' ? options.customPrompt : await getCustomPrompt();
+    const what = lengthWords(length);
     progress('Reading the transcript...');
     const video = await fetchVideo(tab.id);
-    progress('Checking for Claude Code...');
-    const { route } = await detectRoute();
-    if (route !== 'browser') {
-      progress(`Opening ${ROUTE_LABELS[route]}...`);
-      const reply = await nativeRequest({ type: 'summarize', video_id: video.videoId, title: video.title, bullets, document: buildDocument(video, bullets) }, SUMMARIZE_TIMEOUT_MS).catch((err) => ({ ok: false, message: err.message }));
+    progress('Checking where to open it...');
+    const detection = await detectRoute();
+    const route = pickRoute(detection.available, options.route ?? detection.preference, detection.route);
+    if (route === 'app') {
+      progress(`Opening ${ROUTE_LABELS.app}...`);
+      const reply = await openClaudeApp(video, length, customPrompt).catch((err) => ({ ok: false, message: err.message }));
       if (reply.ok) {
-        const where = reply.route === 'herdr' ? `Herdr workspace "${reply.workspace_label}"` : `${reply.terminal} window`;
-        done(`${bullets}-bullet summary of "${video.title}" started in ${where}. ${reply.message || ''}`.trim());
+        const paste = (await chrome.runtime.getPlatformInfo()).os === 'mac' ? 'Cmd+V' : 'Ctrl+V';
+        const next = reply.pasteNeeded
+          ? `the instructions are in the message box and the transcript is on the clipboard. Press ${paste}, then Enter.`
+          : 'the message box holds the prompt and transcript. Press Enter.';
+        done(`Claude app opened for the ${what} summary of "${video.title}": ${next}`);
+        return { ok: true, route: 'app', pasteNeeded: reply.pasteNeeded };
+      }
+      progress(`Claude app failed (${reply.message}); using claude.ai instead...`);
+    } else if (route !== 'browser') {
+      progress(`Opening ${ROUTE_LABELS[route]}...`);
+      const job = { type: 'summarize', route, video_id: video.videoId, title: video.title, bullets: length, document: buildDocument(video, length, customPrompt) };
+      const reply = await nativeRequest(job, SUMMARIZE_TIMEOUT_MS).catch((err) => ({ ok: false, message: err.message }));
+      if (reply.ok) {
+        const where = reply.route === 'herdr' ? `Herdr tab "${reply.tab_label}" of workspace "${reply.workspace_label}"` : `${reply.terminal} window`;
+        done(`${what} summary of "${video.title}" started in ${where}. ${reply.message || ''}`.trim());
         return { ok: true, route: reply.route, ...reply };
       }
       progress(`Claude Code launch failed (${reply.message}); using claude.ai instead...`);
     }
-    await openClaudeWeb(video, bullets);
+    await openClaudeWeb(video, length, customPrompt);
     broadcast({ state: 'working', text: 'Opened claude.ai; sending the transcript...' });
     return { ok: true, route: 'browser' };
   } catch (err) {
@@ -209,7 +305,7 @@ async function summarizeTab(tab, bulletsOverride) {
 // An unpacked extension reads its files from the repo folder, but the browser keeps
 // running the background script it loaded. After a git pull the extension reloads
 // itself, once no summary or claude.ai handoff is in flight (a reload clears them).
-const CODE_FILES = ['manifest.json', 'background.js', 'prompt.js', 'popup.html', 'popup.js', 'popup.css', 'content/youtube.js', 'content/claude.js'];
+const CODE_FILES = ['manifest.json', 'background.js', 'prompt.js', 'popup.html', 'popup.js', 'popup.css', 'offscreen.html', 'offscreen.js', 'content/youtube.js', 'content/claude.js'];
 const CODE_CHECK_MINUTES = 5;
 
 export async function codeFingerprint() {
@@ -251,9 +347,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   };
   switch (message?.type) {
     case 'detect':
-      return reply(detectRoute().then((r) => ({ ...r, label: ROUTE_LABELS[r.route] })));
+      return reply(detectRoute().then((r) => ({ ...r, labels: ROUTE_LABELS, label: ROUTE_LABELS[r.chosen] })));
     case 'summarize':
-      return reply(chrome.tabs.get(message.tabId).then((tab) => summarizeTab(tab, message.bullets)));
+      return reply(chrome.tabs.get(message.tabId).then((tab) => summarizeTab(tab, { bullets: message.bullets, customPrompt: message.customPrompt, route: message.route })));
     case 'claude-claim-job':
       return reply(claimJob(message.token, sender.tab?.id).then((job) => ({ job })));
     case 'claude-job-result':

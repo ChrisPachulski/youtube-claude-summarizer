@@ -1,7 +1,17 @@
-// Prompt text shared by every route: the Claude Code file, and the claude.ai message.
+// Prompt text shared by every route: the Claude Code file, the claude.ai message and the
+// Claude desktop app handoff.
 
 export const BULLET_OPTIONS = [5, 10];
 export const DEFAULT_BULLETS = 5;
+// The third length choice: the user's own prompt replaces the summary instructions.
+export const CUSTOM = 'custom';
+export const LENGTH_OPTIONS = [...BULLET_OPTIONS, CUSTOM];
+// chrome.storage.sync allows 8 KB per item; 2500 characters stay under it in any script.
+export const CUSTOM_PROMPT_MAX = 2500;
+
+export function isLength(value) {
+  return LENGTH_OPTIONS.includes(value);
+}
 
 export function formatClock(totalSeconds) {
   const s = Math.max(0, Math.floor(Number(totalSeconds) || 0));
@@ -23,6 +33,17 @@ export function taskText(bullets) {
   ].join('\n');
 }
 
+export function defaultCustomPrompt() {
+  return taskText(DEFAULT_BULLETS);
+}
+
+// Instructions for a length choice: 5 or 10 bullets, or the custom prompt (default text when empty).
+export function instructionsFor(length, customPrompt) {
+  if (length !== CUSTOM) return taskText(length);
+  const text = String(customPrompt || '').trim().slice(0, CUSTOM_PROMPT_MAX);
+  return text || defaultCustomPrompt();
+}
+
 export function detailsText(video) {
   const lines = [
     `- Title: ${video.title || 'unknown'}`,
@@ -40,14 +61,14 @@ export function descriptionText(video) {
 }
 
 // Markdown file the Claude Code session reads.
-export function buildDocument(video, bullets) {
+export function buildDocument(video, length, customPrompt) {
   const description = descriptionText(video);
   return [
     `# YouTube transcript: ${video.title || video.videoId}`,
     '',
     '## Task',
     '',
-    taskText(bullets),
+    instructionsFor(length, customPrompt),
     '',
     '## Video',
     '',
@@ -62,10 +83,10 @@ export function buildDocument(video, bullets) {
 }
 
 // claude.ai message: the task typed into the box, the transcript pasted after it.
-export function buildBrowserParts(video, bullets) {
+export function buildBrowserParts(video, length, customPrompt) {
   const description = descriptionText(video);
   return {
-    instruction: `${taskText(bullets)}\n\nThe video details and the full transcript follow.\n\n`,
+    instruction: `${instructionsFor(length, customPrompt)}\n\nThe video details and the full transcript follow.\n\n`,
     attachment: [
       'VIDEO',
       detailsText(video),
@@ -75,4 +96,21 @@ export function buildBrowserParts(video, bullets) {
       video.transcript,
     ].join('\n'),
   };
+}
+
+// Claude desktop app. Its claude://claude.ai/new?q= link fills the message box (the app's own
+// "Ask Claude" macOS service uses it) and keeps at most 14,336 characters of q. A message that
+// fits goes whole into the link; a longer one puts the instructions in the link and the
+// details and transcript on the clipboard. The URL cap keeps the link under Windows'
+// 32,767-character command line.
+export const APP_PREFILL_MAX_CHARS = 14000;
+export const APP_URL_MAX_CHARS = 30000;
+
+export function appHandoff(video, length, customPrompt) {
+  const { instruction, attachment } = buildBrowserParts(video, length, customPrompt);
+  const full = instruction + attachment;
+  if (full.length <= APP_PREFILL_MAX_CHARS && encodeURIComponent(full).length <= APP_URL_MAX_CHARS) {
+    return { prefill: full, clipboard: null };
+  }
+  return { prefill: instruction, clipboard: attachment };
 }
