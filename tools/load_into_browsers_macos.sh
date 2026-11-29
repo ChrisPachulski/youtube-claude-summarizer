@@ -56,7 +56,15 @@ for row in "${BROWSERS[@]}"; do
   state="$(installed_state "$SUPPORT/$data")"
   if [ "$state" = "on" ]; then echo "$app: already on" >> "$LOG"; continue; fi
   was_running=0; pgrep -xq "$app" && was_running=1
-  result="$(osascript "$REPO/tools/load_unpacked_macos.applescript" "$app" "$scheme" "$EXT" 2>&1)"
+  # One osascript run per step: the tree a step reads is stale in the run that changed it.
+  result=""
+  for step in open devmode load; do
+    out="$(osascript "$REPO/tools/load_unpacked_macos.applescript" "$app" "$scheme" "$EXT" "$step" 2>&1)"
+    ok=$?
+    result="$result $step: $out;"
+    [ $ok -eq 0 ] || break
+    sleep 2
+  done
   for _ in $(seq 1 15); do
     state="$(installed_state "$SUPPORT/$data")"; [ "$state" = "on" ] && break; sleep 2
   done
