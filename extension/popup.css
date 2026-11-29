@@ -59,8 +59,25 @@ h1 { font-size: 14px; font-weight: 600; margin: 0; }
   cursor: pointer;
 }
 .segmented button[aria-checked="true"] { background: var(--accent); color: var(--accent-fg); font-weight: 600; }
+.segmented button:disabled { opacity: 0.4; cursor: default; }
+.segmented button { min-width: 0; padding: 4px 8px; }
+.segmented button[data-bullets] { min-width: 44px; }
 
-.route-value { text-align: right; overflow-wrap: anywhere; }
+.route-detail { margin: -4px 0 10px; color: var(--muted); font-size: 12px; text-align: right; overflow-wrap: anywhere; }
+
+.custom { margin: 0 0 10px; }
+.custom textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--seg-bg);
+  color: var(--fg);
+  font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.custom-meta { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; margin-top: 4px; }
+.link { border: 0; background: none; padding: 0; color: var(--accent); font: inherit; cursor: pointer; }
 
 .primary {
   width: 100%;

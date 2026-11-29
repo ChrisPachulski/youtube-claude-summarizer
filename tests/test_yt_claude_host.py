@@ -95,8 +95,8 @@ def test_agent_name_matches_herdr_rule(host):
     assert len(name) <= 32 and name[0].isalpha() and name == name.lower()
 
 
-def test_workspace_label_is_short_and_single_line(host):
-    assert host.workspace_label("A\n  very   long " + "x" * 80) == "YT: " + ("A very long " + "x" * 80)[:40]
+def test_tab_label_is_short_and_single_line(host):
+    assert host.tab_label("A\n  very   long " + "x" * 80) == "YT: " + ("A very long " + "x" * 80)[:40]
 
 
 def test_write_transcript_names_file_by_time_and_video(host, tmp_path):
@@ -133,13 +133,17 @@ def test_herdr_status_json_decides_running(host, monkeypatch):
     assert not host.herdr_server_running("/bin/herdr", {})
 
 
-def herdr_stub(start_reply: dict, pane_agent: str | None):
+def herdr_stub(start_reply: dict, pane_agent: str | None, workspaces: list[dict] | None = None):
     calls = []
 
     def run_herdr(_herdr, args, _env, _timeout):
         calls.append(args)
+        if args[:2] == ["workspace", "list"]:
+            return {"result": {"type": "workspace_list", "workspaces": workspaces or []}}
         if args[:2] == ["workspace", "create"]:
-            return {"result": {"root_pane": {"pane_id": "w1:p1"}, "workspace": {"workspace_id": "w1"}}}
+            return {"result": {"root_pane": {"pane_id": "w1:p1", "tab_id": "w1:t1", "workspace_id": "w1"}, "workspace": {"workspace_id": "w1"}}}
+        if args[:2] == ["tab", "create"]:
+            return {"result": {"root_pane": {"pane_id": "w7:p4", "tab_id": "w7:t3", "workspace_id": "w7"}, "type": "tab_created"}}
         if args[:2] == ["agent", "start"]:
             return start_reply
         if args[:2] == ["pane", "get"]:
@@ -169,13 +173,39 @@ def test_launch_herdr_treats_start_timeout_as_success_when_claude_runs(host, tmp
     assert ["agent", "rename", "w1:p1", "yt-zjkbmfhnjg-132140"] in calls
 
 
-def test_launch_herdr_closes_its_workspace_when_claude_never_appears(host, tmp_path, monkeypatch):
+def test_launch_herdr_closes_its_tab_when_claude_never_appears(host, tmp_path, monkeypatch):
     run_herdr, calls = herdr_stub({"error": {"code": "timeout"}}, None)
     monkeypatch.setattr(host, "run_herdr", run_herdr)
     monkeypatch.setattr(host.time, "sleep", lambda _s: None)
     with pytest.raises(RuntimeError, match="agent start failed"):
         host.launch_herdr(found(tmp_path), JOB, "Summarize it", NOW)
-    assert ["workspace", "close", "w1"] in calls
+    assert ["tab", "close", "w1:t1"] in calls
+    assert not any(c[:2] == ["workspace", "close"] for c in calls)
+
+
+def test_first_summary_makes_the_summaries_workspace_and_labels_its_tab(host, tmp_path, monkeypatch):
+    run_herdr, calls = herdr_stub({"result": {"type": "agent_started"}}, "claude")
+    monkeypatch.setattr(host, "run_herdr", run_herdr)
+    result = host.launch_herdr(found(tmp_path), JOB, "Summarize it", NOW)
+    create = next(c for c in calls if c[:2] == ["workspace", "create"])
+    assert create[create.index("--label") + 1] == "YouTube summaries" and "--focus" in create
+    assert ["tab", "rename", "w1:t1", "YT: Intro to LLMs"] in calls
+    assert not any(c[:2] == ["tab", "create"] for c in calls)
+    assert result["tab_id"] == "w1:t1" and result["workspace_label"] == "YouTube summaries"
+
+
+def test_later_summaries_open_a_tab_in_the_same_workspace(host, tmp_path, monkeypatch):
+    existing = [{"workspace_id": "w2", "label": "other"}, {"workspace_id": "w7", "label": "YouTube summaries"}]
+    run_herdr, calls = herdr_stub({"result": {"type": "agent_started"}}, "claude", existing)
+    monkeypatch.setattr(host, "run_herdr", run_herdr)
+    result = host.launch_herdr(found(tmp_path), JOB, "Summarize it", NOW)
+    create = next(c for c in calls if c[:2] == ["tab", "create"])
+    assert create[create.index("--workspace") + 1] == "w7"
+    assert create[create.index("--label") + 1] == "YT: Intro to LLMs" and "--focus" in create
+    assert not any(c[:2] == ["workspace", "create"] for c in calls)
+    start = next(c for c in calls if c[:2] == ["agent", "start"])
+    assert start[start.index("--pane") + 1] == "w7:p4"
+    assert result["tab_id"] == "w7:t3" and result["workspace_id"] == "w7"
 
 
 def test_launch_herdr_reports_trust_prompt_as_blocked(host, tmp_path, monkeypatch):
@@ -190,6 +220,34 @@ def test_summarize_without_claude_tells_extension_to_use_browser(host, tmp_path,
     reply = host.summarize({"type": "summarize", **JOB}, {}, NOW)
     assert reply == {**reply, "ok": False, "reason": "no-claude"}
     assert "env" not in reply["detect"]
+
+
+def test_summarize_route_terminal_skips_a_running_herdr(host, tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "detect", lambda _c: found(tmp_path, herdr_running=True))
+    monkeypatch.setattr(host, "launch_herdr", lambda *a: pytest.fail("Herdr must not be used"))
+    monkeypatch.setattr(host, "launch_terminal", lambda f, prompt, now: {"route": "terminal", "terminal": "Terminal"})
+    assert host.summarize({"type": "summarize", "route": "terminal", **JOB}, {}, NOW)["route"] == "terminal"
+
+
+def test_summarize_route_herdr_without_a_server_refuses(host, tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "detect", lambda _c: found(tmp_path, herdr_running=False))
+    monkeypatch.setattr(host, "launch_terminal", lambda *a: pytest.fail("terminal must not be used"))
+    reply = host.summarize({"type": "summarize", "route": "herdr", **JOB}, {}, NOW)
+    assert reply["ok"] is False and reply["reason"] == "no-herdr"
+
+
+def test_summarize_rejects_an_unknown_route(host, tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "detect", lambda _c: found(tmp_path))
+    with pytest.raises(ValueError, match="route must be"):
+        host.summarize({"type": "summarize", "route": "app", **JOB}, {}, NOW)
+
+
+def test_custom_prompt_job_is_valid_and_gets_a_safe_cli_prompt(host):
+    job = host.validate_job({**JOB, "bullets": "custom"})
+    assert job["bullets"] == "custom"
+    prompt = host.cli_prompt("transcripts/2026-11-23_132140_zjkBMFhNj_g.md", "custom")
+    assert "bullet" not in prompt and "Read that file first" in prompt
+    assert host.SAFE_PROMPT_PATTERN.match(prompt)
 
 
 def test_summarize_uses_terminal_when_herdr_is_not_running(host, tmp_path, monkeypatch):
@@ -218,7 +276,7 @@ def test_real_host_process_answers_ping_over_stdio(tmp_path):
     """Runs the entry script, which imports host_lib from its own folder."""
     env = {"YT_CLAUDE_HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "SYSTEMROOT": "C:\\Windows"}
     out = subprocess.run([sys.executable, str(ENTRY_PATH), "chrome-extension://iieedpeopdmggmgeobnfgdifnednfhaa/"], input=frame({"type": "ping"}), capture_output=True, env=env, timeout=30, check=False)
-    assert unframe(out.stdout) == [{"ok": True, "host_version": "1.0.0"}]
+    assert unframe(out.stdout) == [{"ok": True, "host_version": load_host().HOST_VERSION}]
 
 
 ###############################################################################
@@ -324,7 +382,7 @@ def test_prune_transcripts_removes_only_files_older_than_14_days(host, tmp_path)
     assert sorted(p.name for p in folder.iterdir()) == ["edge.md", "new.md"]
 
 
-def test_prune_workspaces_closes_only_our_expired_unfocused_workspaces(host, tmp_path, monkeypatch):
+def test_prune_tabs_still_closes_workspaces_recorded_before_tabs(host, tmp_path, monkeypatch):
     now = 1_800_000_000.0
     registry = tmp_path / "workspaces.json"
     entries = [
@@ -345,7 +403,7 @@ def test_prune_workspaces_closes_only_our_expired_unfocused_workspaces(host, tmp
         return {"result": {"type": "ok"}}
 
     monkeypatch.setattr(host, "run_herdr", run_herdr)
-    assert host.prune_workspaces("/bin/herdr", {}, registry, now) == ["w1"]
+    assert host.prune_tabs("/bin/herdr", {}, registry, now) == ["w1"]
     assert ["workspace", "close", "w1"] in calls and not any(c[:2] == ["workspace", "close"] and c[2] != "w1" for c in calls)
     assert [e["workspace_id"] for e in host.load_registry(registry)] == ["w2", "w3", "w5"]
 
@@ -359,14 +417,14 @@ def test_sweep_runs_at_most_hourly(host, tmp_path, monkeypatch):
     assert "transcripts_removed" in first and second == {} and "transcripts_removed" in third
 
 
-def test_launch_herdr_records_workspace_and_raises_window(host, tmp_path, monkeypatch):
+def test_launch_herdr_records_tab_and_raises_window(host, tmp_path, monkeypatch):
     run_herdr, _calls = herdr_stub({"result": {"type": "agent_started"}}, "claude")
     monkeypatch.setattr(host, "run_herdr", run_herdr)
     monkeypatch.setattr(host, "WORKSPACE_REGISTRY", tmp_path / "workspaces.json")
     monkeypatch.setattr(host, "focus_herdr_window", lambda env: ["/System/Applications/Utilities/Terminal.app"])
     result = host.launch_herdr(found(tmp_path), JOB, "Summarize it", NOW)
     assert result["raised"] == ["/System/Applications/Utilities/Terminal.app"]
-    assert host.load_registry(tmp_path / "workspaces.json")[0]["workspace_id"] == "w1"
+    assert host.load_registry(tmp_path / "workspaces.json")[0] == {"workspace_id": "w1", "tab_id": "w1:t1", "label": "YT: Intro to LLMs", "created": NOW.timestamp()}
 
 
 @pytest.mark.parametrize(
@@ -395,3 +453,133 @@ def test_host_app_for_walks_to_the_terminal_app_and_skips_ssh(host):
     assert host.host_app_for(10, table) == "/System/Applications/Utilities/Terminal.app"
     assert host.host_app_for(20, table) is None
     assert host.herdr_window_owners(table) == [10]
+
+
+def test_prune_tabs_closes_only_our_expired_unfocused_tabs(host, tmp_path, monkeypatch):
+    now = 1_800_000_000.0
+    registry = tmp_path / "workspaces.json"
+    old = now - 15 * DAY
+    entries = [
+        {"workspace_id": "w1", "tab_id": "w1:t1", "label": "YT: a", "created": old},
+        {"workspace_id": "w1", "tab_id": "w1:t2", "label": "YT: b", "created": old},
+        {"workspace_id": "w1", "tab_id": "w1:t3", "label": "YT: c", "created": old},
+        {"workspace_id": "w1", "tab_id": "w1:t4", "label": "YT: d", "created": now - DAY},
+    ]
+    host.save_registry(registry, entries)
+    live = {"w1:t1": {"label": "YT: a", "focused": False, "workspace_id": "w1"}, "w1:t2": {"label": "YT: b", "focused": True, "workspace_id": "w1"}}
+    calls = []
+
+    def run_herdr(_h, args, _env, _t):
+        calls.append(args)
+        if args[:2] == ["tab", "get"]:
+            return {"result": {"tab": live[args[2]]}} if args[2] in live else {"error": {"code": "tab_not_found"}}
+        return {"result": {"type": "ok"}}
+
+    monkeypatch.setattr(host, "run_herdr", run_herdr)
+    assert host.prune_tabs("/bin/herdr", {}, registry, now) == ["w1:t1"]
+    assert [c for c in calls if c[1] == "close"] == [["tab", "close", "w1:t1"]]
+    assert [e["tab_id"] for e in host.load_registry(registry)] == ["w1:t2", "w1:t4"]
+
+
+###############################################################################
+# Claude desktop app route, on each OS
+###############################################################################
+
+
+def test_open_app_on_mac_uses_open_with_the_claude_link(host, monkeypatch, popen_log):
+    monkeypatch.setattr(host, "IS_WINDOWS", False)
+    monkeypatch.setattr(host, "IS_MAC", True)
+    monkeypatch.setattr(host, "claude_app_installed", lambda env: True)
+    reply = host.open_claude_app({"PATH": "/usr/bin"}, "Summarize it & go?")
+    assert reply["ok"] and reply["route"] == "app"
+    assert popen_log[0]["argv"] == ["open", "claude://claude.ai/new?q=Summarize%20it%20%26%20go%3F&surface=chat"]
+
+
+def test_open_app_on_linux_uses_xdg_open(host, monkeypatch, popen_log):
+    monkeypatch.setattr(host, "IS_WINDOWS", False)
+    monkeypatch.setattr(host, "IS_MAC", False)
+    monkeypatch.setattr(host, "claude_app_installed", lambda env: True)
+    monkeypatch.setattr(host.shutil, "which", lambda name, path=None: "/usr/bin/xdg-open" if name == "xdg-open" else None)
+    host.open_claude_app({"PATH": "/usr/bin"}, "hi")
+    assert popen_log[0]["argv"] == ["/usr/bin/xdg-open", "claude://claude.ai/new?q=hi&surface=chat"]
+
+
+def test_open_app_on_linux_falls_back_to_gio(host, monkeypatch):
+    monkeypatch.setattr(host, "IS_WINDOWS", False)
+    monkeypatch.setattr(host, "IS_MAC", False)
+    monkeypatch.setattr(host.shutil, "which", lambda name, path=None: "/usr/bin/gio" if name == "gio" else None)
+    assert host.url_opener("claude://claude.ai/new", {"PATH": "/usr/bin"}) == ["/usr/bin/gio", "open", "claude://claude.ai/new"]
+
+
+def test_open_app_on_windows_uses_startfile(host, monkeypatch, popen_log):
+    monkeypatch.setattr(host, "IS_WINDOWS", True)
+    monkeypatch.setattr(host, "IS_MAC", False)
+    monkeypatch.setattr(host, "claude_app_installed", lambda env: True)
+    opened = []
+    monkeypatch.setattr(host.os, "startfile", opened.append, raising=False)
+    assert host.open_claude_app({"PATH": ""}, "line 1\nline 2")["ok"]
+    assert opened == ["claude://claude.ai/new?q=line%201%0Aline%202&surface=chat"] and popen_log == []
+
+
+def test_open_app_without_the_app_says_so(host, monkeypatch, popen_log):
+    monkeypatch.setattr(host, "claude_app_installed", lambda env: False)
+    reply = host.open_claude_app({"PATH": ""})
+    assert reply == {**reply, "ok": False, "reason": "no-app"} and popen_log == []
+
+
+def test_claude_app_detection_on_windows_reads_the_claude_protocol_key(host, monkeypatch):
+    import types
+
+    monkeypatch.setattr(host, "IS_WINDOWS", True)
+    opened = []
+
+    class Key:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def open_key(root, path):
+        opened.append((root, path))
+        if path != r"claude\shell\open\command":
+            raise OSError("missing")
+        return Key()
+
+    monkeypatch.setitem(sys.modules, "winreg", types.SimpleNamespace(HKEY_CLASSES_ROOT="HKCR", OpenKey=open_key))
+    assert host.claude_app_installed({}) is True
+    assert opened == [("HKCR", r"claude\shell\open\command")]
+
+
+def test_claude_app_detection_on_linux_asks_xdg_mime(host, monkeypatch):
+    monkeypatch.setattr(host, "IS_WINDOWS", False)
+    monkeypatch.setattr(host, "IS_MAC", False)
+    monkeypatch.setattr(host.shutil, "which", lambda name, path=None: "/usr/bin/xdg-mime" if name == "xdg-mime" else None)
+    replies = iter(["claude-desktop.desktop\n", ""])
+    monkeypatch.setattr(host.subprocess, "run", lambda argv, **k: subprocess.CompletedProcess(argv, 0, next(replies), ""))
+    assert host.claude_app_installed({"PATH": "/usr/bin"}) is True
+    assert host.claude_app_installed({"PATH": "/usr/bin"}) is False
+
+
+def test_claude_app_detection_on_mac_falls_back_to_spotlight(host, tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "IS_WINDOWS", False)
+    monkeypatch.setattr(host, "IS_MAC", True)
+    monkeypatch.setattr(host.Path, "is_dir", lambda self: False)
+    seen = []
+    monkeypatch.setattr(host.subprocess, "run", lambda argv, **k: seen.append(argv) or subprocess.CompletedProcess(argv, 0, "/Volumes/Apps/Claude.app\n", ""))
+    assert host.claude_app_installed({"PATH": "/usr/bin"}) is True
+    assert seen[0][0] == "mdfind" and "com.anthropic.claudefordesktop" in seen[0][1]
+
+
+def test_handle_open_app_routes_to_open_claude_app(host, monkeypatch):
+    monkeypatch.setattr(host, "open_claude_app", lambda env, prefill: {"ok": True, "route": "app", "path": env["PATH"], "prefill": prefill})
+    reply = host.handle({"type": "open-app", "prefill": "Summarize it"}, {})
+    assert reply["ok"] and reply["route"] == "app" and reply["path"] and reply["prefill"] == "Summarize it"
+
+
+def test_claude_app_link_caps_q_like_the_app_and_refuses_overlong_links(host):
+    link = host.claude_app_link("a" * 20000)
+    assert link == "claude://claude.ai/new?q=" + "a" * 14336 + "&surface=chat"
+    assert host.claude_app_link("") == "claude://claude.ai/new?surface=chat"
+    with pytest.raises(ValueError, match="too long"):
+        host.claude_app_link("\u00e9" * 6000)

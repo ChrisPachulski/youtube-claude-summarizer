@@ -7,10 +7,15 @@ stdout in the same framing.
 Requests:
     {"type": "detect"}
         -> which of Claude Code and Herdr this machine has.
-    {"type": "summarize", "video_id", "title", "bullets", "document"}
+    {"type": "summarize", "video_id", "title", "bullets", "document", "route"?}
         -> writes the transcript document to disk and opens a Claude Code
-           session on it: a new Herdr workspace when a Herdr server is
-           running, otherwise a new terminal window.
+           session on it. route "herdr": a new tab in the one Herdr workspace
+           all summaries share; route "terminal": a new terminal window; no
+           route: Herdr when a Herdr server is running, else a terminal.
+           bullets is 5, 10 or "custom" (the document carries the user's prompt).
+    {"type": "open-app", "prefill"}
+        -> opens a new chat in the Claude desktop app through its claude://
+           link, message box filled with prefill, with the OS's own URL opener.
 
 Standard library only, so it runs on any Python 3.10+ on Windows, macOS and Linux.
 """
@@ -29,6 +34,7 @@ import subprocess
 import sys
 import time
 import traceback
+import urllib.parse
 from pathlib import Path
 
 ###############################################################################
@@ -36,7 +42,7 @@ from pathlib import Path
 ###############################################################################
 
 HOST_NAME = "com.ytclaude.summarizer"
-HOST_VERSION = "1.0.0"
+HOST_VERSION = "1.1.0"
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 DATA_DIR = Path(os.environ.get("YT_CLAUDE_HOME") or Path.home() / ".yt-claude-summary")
@@ -46,7 +52,7 @@ CONFIG_PATH = Path(__file__).resolve().with_name("config.json")  # written by in
 LOG_PATH = DATA_DIR / "host.log"
 MAX_DOCUMENT_CHARS = 8_000_000                                   # far above a 10-hour transcript
 LAUNCHER_MAX_AGE_SECONDS = 24 * 3600
-RETENTION_SECONDS = 14 * 24 * 3600                                  # transcripts and Herdr workspaces this tool made
+RETENTION_SECONDS = 14 * 24 * 3600                               # transcripts and Herdr tabs this tool made
 SWEEP_EVERY_SECONDS = 3600
 WORKSPACE_REGISTRY = DATA_DIR / "workspaces.json"
 SWEEP_STAMP = DATA_DIR / "last_sweep"
@@ -57,6 +63,13 @@ VIDEO_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{11}$")
 SAFE_PROMPT_PATTERN = re.compile(r"^[A-Za-z0-9 ._/:,-]+$")       # nothing cmd.exe or a shell would expand
 HERDR_CALLER_VARS = ("HERDR_ENV", "HERDR_PANE_ID", "HERDR_TAB_ID", "HERDR_WORKSPACE_ID")
 ALLOWED_BULLETS = (5, 10)
+CUSTOM_PROMPT = "custom"                                         # bullets value when the user wrote the prompt
+ROUTES = ("herdr", "terminal")
+SUMMARY_WORKSPACE_LABEL = "YouTube summaries"                    # every summary is a tab in this one workspace
+CLAUDE_APP_URL = "claude://claude.ai/new"
+APP_PREFILL_MAX_CHARS = 14_336                                   # the app keeps at most this much of ?q=
+APP_URL_MAX_CHARS = 30_000                                       # under Windows' 32,767-character command line
+CLAUDE_APP_BUNDLE_ID = "com.anthropic.claudefordesktop"
 LOGGER = logging.getLogger("yt_claude_host")
 
 ###############################################################################
@@ -164,7 +177,7 @@ def detect(config: dict) -> dict:
     claude = find_executable("claude", config.get("claude_path"), search_path)
     herdr = find_executable("herdr", config.get("herdr_path"), search_path)
     running = bool(herdr) and herdr_server_running(herdr, env)
-    return {"ok": True, "host_version": HOST_VERSION, "platform": sys.platform, "claude_path": claude, "herdr_path": herdr, "herdr_running": running, "data_dir": str(DATA_DIR), "env": env}
+    return {"ok": True, "host_version": HOST_VERSION, "platform": sys.platform, "claude_path": claude, "herdr_path": herdr, "herdr_running": running, "claude_app": claude_app_installed(env), "data_dir": str(DATA_DIR), "env": env}
 
 
 def public_detection(found: dict) -> dict:
@@ -178,12 +191,12 @@ def public_detection(found: dict) -> dict:
 
 def validate_job(message: dict) -> dict:
     video_id = str(message.get("video_id", ""))
-    bullets = int(message.get("bullets", 5))
+    bullets = message.get("bullets", 5)
     document = str(message.get("document", ""))
     if not VIDEO_ID_PATTERN.match(video_id):
         raise ValueError(f"bad video id: {video_id!r}")
-    if bullets not in ALLOWED_BULLETS:
-        raise ValueError(f"bullets must be one of {ALLOWED_BULLETS}, got {bullets}")
+    if bullets not in (*ALLOWED_BULLETS, CUSTOM_PROMPT):
+        raise ValueError(f"bullets must be one of {ALLOWED_BULLETS} or {CUSTOM_PROMPT!r}, got {bullets!r}")
     if not document.strip() or len(document) > MAX_DOCUMENT_CHARS:
         raise ValueError(f"document empty or too long ({len(document)} chars)")
     return {"video_id": video_id, "bullets": bullets, "document": document, "title": str(message.get("title", ""))[:200]}
@@ -196,14 +209,17 @@ def write_transcript(job: dict, now: dt.datetime) -> Path:
     return path
 
 
-def cli_prompt(relative_file: str, bullets: int) -> str:
-    prompt = f"Summarize the YouTube video in {relative_file} in exactly {bullets} bullet points. Read that file first: it holds the instructions, the video details and the transcript."
+def cli_prompt(relative_file: str, bullets: int | str) -> str:
+    if bullets == CUSTOM_PROMPT:
+        prompt = f"Do the task for the YouTube video in {relative_file}. Read that file first: it holds the instructions, the video details and the transcript."
+    else:
+        prompt = f"Summarize the YouTube video in {relative_file} in exactly {bullets} bullet points. Read that file first: it holds the instructions, the video details and the transcript."
     if not SAFE_PROMPT_PATTERN.match(prompt):
         raise ValueError(f"prompt has characters a shell could expand: {prompt!r}")
     return prompt
 
 
-def workspace_label(title: str) -> str:
+def tab_label(title: str) -> str:
     clean = re.sub(r"\s+", " ", title).strip() or "video"
     return f"YT: {clean[:40]}"
 
@@ -339,27 +355,107 @@ def claude_in_pane(herdr: str, pane_id: str, env: dict) -> bool:
     return False
 
 
+def summary_workspace(herdr: str, env: dict) -> str | None:
+    """ID of the open workspace that holds the summary tabs, found by its label."""
+    listed = run_herdr(herdr, ["workspace", "list"], env, 10).get("result", {}).get("workspaces", [])
+    return next((w["workspace_id"] for w in listed if w.get("label") == SUMMARY_WORKSPACE_LABEL), None)
+
+
+def open_summary_tab(herdr: str, env: dict, label: str) -> dict:
+    """A new focused tab in the summaries workspace; the workspace is made on first use."""
+    workspace_id = summary_workspace(herdr, env)
+    if workspace_id:
+        created = run_herdr(herdr, ["tab", "create", "--workspace", workspace_id, "--cwd", str(DATA_DIR), "--label", label, "--focus"], env, 20)
+    else:
+        created = run_herdr(herdr, ["workspace", "create", "--cwd", str(DATA_DIR), "--label", SUMMARY_WORKSPACE_LABEL, "--focus"], env, 20)
+    pane = created.get("result", {}).get("root_pane", {})
+    if not pane.get("pane_id"):
+        raise RuntimeError(f"herdr {'tab' if workspace_id else 'workspace'} create failed: {created}")
+    if not workspace_id:
+        run_herdr(herdr, ["tab", "rename", pane["tab_id"], label], env, 10)  # a new workspace's first tab is labelled "1"
+    return {"workspace_id": pane["workspace_id"], "tab_id": pane["tab_id"], "pane_id": pane["pane_id"]}
+
+
 def launch_herdr(found: dict, job: dict, prompt: str, now: dt.datetime) -> dict:
     herdr, env = found["herdr_path"], found["env"]
-    created = run_herdr(herdr, ["workspace", "create", "--cwd", str(DATA_DIR), "--label", workspace_label(job["title"]), "--focus"], env, 20)
-    pane_id = created.get("result", {}).get("root_pane", {}).get("pane_id")
-    workspace_id = created.get("result", {}).get("workspace", {}).get("workspace_id")
-    if not pane_id:
-        raise RuntimeError(f"herdr workspace create failed: {created}")
-    record_workspace(WORKSPACE_REGISTRY, workspace_id, workspace_label(job["title"]), now.timestamp())
+    label = tab_label(job["title"])
+    opened = open_summary_tab(herdr, env, label)
+    pane_id, tab_id = opened["pane_id"], opened["tab_id"]
+    record_tab(WORKSPACE_REGISTRY, opened["workspace_id"], tab_id, label, now.timestamp())
     raised = focus_herdr_window(env)
     name = agent_name(job["video_id"], now)
     started = run_herdr(herdr, ["agent", "start", name, "--kind", "claude", "--pane", pane_id, "--timeout", str(HERDR_START_TIMEOUT_MS), "--", prompt], env, HERDR_START_TIMEOUT_MS / 1000 + 15)
     error = started.get("error", {}).get("code")
     if error and not claude_in_pane(herdr, pane_id, env):
-        run_herdr(herdr, ["workspace", "close", workspace_id], env, 15)
+        run_herdr(herdr, ["tab", "close", tab_id], env, 15)  # closing the last tab also closes the workspace
         raise RuntimeError(f"herdr agent start failed: {started}")
     if error == "timeout":
         run_herdr(herdr, ["agent", "rename", pane_id, name], env, 10)  # a start timeout drops the name
     blocked = error == "agent_not_ready" or pane_agent(herdr, pane_id, env).get("agent_status") == "blocked"
-    note = "Claude is waiting on a prompt in the new workspace (first run: trust the folder)." if blocked else "Claude is summarizing in the new workspace."
-    run_herdr(herdr, ["notification", "show", "YouTube summary started", "--body", workspace_label(job["title"]), "--sound", "none"], env, 10)
-    return {"route": "herdr", "workspace_label": workspace_label(job["title"]), "workspace_id": workspace_id, "pane_id": pane_id, "agent": name, "blocked": blocked, "raised": raised, "message": note}
+    note = "Claude is waiting on a prompt in the new tab (first run: trust the folder)." if blocked else "Claude is summarizing in the new tab."
+    run_herdr(herdr, ["notification", "show", "YouTube summary started", "--body", label, "--sound", "none"], env, 10)
+    return {"route": "herdr", "workspace_label": SUMMARY_WORKSPACE_LABEL, "tab_label": label, "workspace_id": opened["workspace_id"], "tab_id": tab_id, "pane_id": pane_id, "agent": name, "blocked": blocked, "raised": raised, "message": note}
+
+
+###############################################################################
+# Claude desktop app route
+###############################################################################
+
+
+def claude_app_installed(env: dict) -> bool:
+    """Whether the Claude desktop app has registered its claude:// links on this machine."""
+    try:
+        if IS_WINDOWS:
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r"claude\shell\open\command"):
+                return True
+        if IS_MAC:
+            bundles = [Path("/Applications/Claude.app"), Path.home() / "Applications" / "Claude.app"]
+            if any(b.is_dir() for b in bundles):
+                return True
+            out = subprocess.run(["mdfind", f"kMDItemCFBundleIdentifier == '{CLAUDE_APP_BUNDLE_ID}'"], capture_output=True, text=True, timeout=5, env=env, stdin=subprocess.DEVNULL, check=False)
+            return bool(out.stdout.strip())
+        xdg_mime = shutil.which("xdg-mime", path=env.get("PATH"))
+        if not xdg_mime:
+            return False
+        out = subprocess.run([xdg_mime, "query", "default", "x-scheme-handler/claude"], capture_output=True, text=True, timeout=5, env=env, stdin=subprocess.DEVNULL, check=False)
+        return bool(out.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def url_opener(url: str, env: dict) -> list[str] | None:
+    """The command that hands a URL to the OS's default handler; None on Windows (os.startfile)."""
+    if IS_WINDOWS:
+        return None
+    if IS_MAC:
+        return ["open", url]
+    opener = shutil.which("xdg-open", path=env.get("PATH")) or shutil.which("gio", path=env.get("PATH"))
+    if not opener:
+        raise RuntimeError("no URL opener found (install xdg-utils)")
+    return [opener, "open", url] if Path(opener).name == "gio" else [opener, url]
+
+
+def claude_app_link(prefill: str) -> str:
+    """New-chat link with the message box filled in, as the app's own "Ask Claude" service builds it."""
+    query = {"q": prefill[:APP_PREFILL_MAX_CHARS], "surface": "chat"} if prefill else {"surface": "chat"}
+    url = f"{CLAUDE_APP_URL}?{urllib.parse.urlencode(query, quote_via=urllib.parse.quote)}"
+    if len(url) > APP_URL_MAX_CHARS:
+        raise ValueError(f"Claude app link too long ({len(url)} chars, limit {APP_URL_MAX_CHARS})")
+    return url
+
+
+def open_claude_app(env: dict, prefill: str = "") -> dict:
+    if not claude_app_installed(env):
+        return {"ok": False, "reason": "no-app", "message": "The Claude desktop app is not installed on this machine."}
+    url = claude_app_link(prefill)
+    argv = url_opener(url, env)
+    if argv is None:
+        os.startfile(url)  # noqa: S606 -- Windows ShellExecute, the documented way to open a URL scheme
+    else:
+        detached_popen(argv, env, DATA_DIR)
+    return {"ok": True, "route": "app", "message": "Claude app opened on a new chat."}
 
 
 ###############################################################################
@@ -461,8 +557,8 @@ def save_registry(path: Path, entries: list[dict]) -> None:
     path.write_text(json.dumps(entries, indent=1), encoding="utf-8")
 
 
-def record_workspace(path: Path, workspace_id: str, label: str, now_epoch: float) -> None:
-    save_registry(path, [*load_registry(path), {"workspace_id": workspace_id, "label": label, "created": now_epoch}])
+def record_tab(path: Path, workspace_id: str, tab_id: str, label: str, now_epoch: float) -> None:
+    save_registry(path, [*load_registry(path), {"workspace_id": workspace_id, "tab_id": tab_id, "label": label, "created": now_epoch}])
 
 
 def prune_transcripts(folder: Path, now_epoch: float) -> list[str]:
@@ -473,24 +569,29 @@ def prune_transcripts(folder: Path, now_epoch: float) -> list[str]:
 
 
 def close_if_still_ours(herdr: str, entry: dict, env: dict) -> str:
-    """Close a recorded workspace only if it still carries our label and is not on screen."""
-    live = run_herdr(herdr, ["workspace", "get", entry["workspace_id"]], env, 10).get("result", {}).get("workspace")
+    """Close a recorded tab (or, for entries from before 1.1.0, workspace) only if it still carries our label and is not on screen."""
+    kind, target = ("tab", entry["tab_id"]) if entry.get("tab_id") else ("workspace", entry["workspace_id"])
+    live = run_herdr(herdr, [kind, "get", target], env, 10).get("result", {}).get(kind)
     if not live:
         return "gone"
-    if live.get("label") != entry["label"] or live.get("focused"):
+    if live.get("label") != entry["label"] or live.get("focused") or live.get("workspace_id", entry["workspace_id"]) != entry["workspace_id"]:
         return "kept"
-    run_herdr(herdr, ["workspace", "close", entry["workspace_id"]], env, 15)
+    run_herdr(herdr, [kind, "close", target], env, 15)
     return "closed"
 
 
-def prune_workspaces(herdr: str | None, env: dict, registry: Path, now_epoch: float) -> list[str]:
+def prune_tabs(herdr: str | None, env: dict, registry: Path, now_epoch: float) -> list[str]:
     entries = load_registry(registry)
     expired = [e for e in entries if now_epoch - e["created"] > RETENTION_SECONDS]
     if not expired or not herdr:
         return []
-    outcomes = {e["workspace_id"]: close_if_still_ours(herdr, e, env) for e in expired}
-    save_registry(registry, [e for e in entries if e not in expired or outcomes[e["workspace_id"]] == "kept"])
-    return [wid for wid, outcome in outcomes.items() if outcome == "closed"]
+    outcomes = {entry_key(e): close_if_still_ours(herdr, e, env) for e in expired}
+    save_registry(registry, [e for e in entries if e not in expired or outcomes[entry_key(e)] == "kept"])
+    return [key for key, outcome in outcomes.items() if outcome == "closed"]
+
+
+def entry_key(entry: dict) -> str:
+    return entry.get("tab_id") or entry["workspace_id"]
 
 
 def sweep(found: dict, now_epoch: float, force: bool = False) -> dict:
@@ -501,7 +602,7 @@ def sweep(found: dict, now_epoch: float, force: bool = False) -> dict:
             return {}
         SWEEP_STAMP.write_text(str(now_epoch))
         herdr = found.get("herdr_path") if found.get("herdr_running") else None
-        return {"transcripts_removed": prune_transcripts(TRANSCRIPT_DIR, now_epoch), "workspaces_closed": prune_workspaces(herdr, found["env"], WORKSPACE_REGISTRY, now_epoch)}
+        return {"transcripts_removed": prune_transcripts(TRANSCRIPT_DIR, now_epoch), "tabs_closed": prune_tabs(herdr, found["env"], WORKSPACE_REGISTRY, now_epoch)}
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         LOGGER.warning("retention sweep failed\n%s", traceback.format_exc())
         return {}
@@ -520,7 +621,13 @@ def summarize(message: dict, config: dict, now: dt.datetime) -> dict:
     job = validate_job(message)
     path = write_transcript(job, now)
     prompt = cli_prompt(path.relative_to(DATA_DIR).as_posix(), job["bullets"])
-    launched = launch_herdr(found, job, prompt, now) if found["herdr_running"] and not message.get("no_herdr") else launch_terminal(found, prompt, now)
+    route = message.get("route")
+    if route is not None and route not in ROUTES:
+        raise ValueError(f"route must be one of {ROUTES}, got {route!r}")
+    if route == "herdr" and not found["herdr_running"]:
+        return {"ok": False, "reason": "no-herdr", "message": "No Herdr server is running.", "detect": public_detection(found)}
+    use_herdr = found["herdr_running"] and route != "terminal" and not message.get("no_herdr")
+    launched = launch_herdr(found, job, prompt, now) if use_herdr else launch_terminal(found, prompt, now)
     return {"ok": True, **launched, "transcript_path": str(path), "detect": public_detection(found)}
 
 
@@ -532,6 +639,9 @@ def handle(message: dict, config: dict) -> dict:
         return public_detection(found)
     if kind == "summarize":
         return summarize(message, config, dt.datetime.now().astimezone())
+    if kind == "open-app":
+        search_path = augmented_path(os.environ.get("PATH", ""), extra_bin_dirs())
+        return open_claude_app(tool_environment(search_path), str(message.get("prefill", "")))
     if kind == "ping":
         return {"ok": True, "host_version": HOST_VERSION}
     return {"ok": False, "reason": "bad-request", "message": f"unknown request type {kind!r}"}

@@ -34,7 +34,15 @@ function makeChrome() {
       reload: () => { chrome._reloads += 1; },
       _os: 'mac',
       getPlatformInfo: async () => ({ os: chrome.runtime._os }),
-      sendMessage: () => Promise.resolve(),
+      _copied: [],
+      _copyOk: true,
+      sendMessage: (m) => {
+        if (m?.type !== 'offscreen-copy') return Promise.resolve();
+        if (!chrome._offscreenOpen) return Promise.reject(new Error('Could not establish connection. Receiving end does not exist.'));
+        chrome.runtime._copied.push(m.text);
+        return Promise.resolve(chrome.runtime._copyOk ? { ok: true } : { ok: false, error: 'refused' });
+      },
+      getContexts: async () => (chrome._offscreenOpen ? [{ contextType: 'OFFSCREEN_DOCUMENT' }] : []),
       lastError: null,
       connectNative() {
         const port = { msg: [], disc: [], disconnect() {}, onMessage: { addListener: (f) => port.msg.push(f) }, onDisconnect: { addListener: (f) => port.disc.push(f) } };
@@ -51,7 +59,7 @@ function makeChrome() {
       async get(id) { return { id, url: 'https://www.youtube.com/watch?v=zjkBMFhNj_g', title: 'Video' }; },
       async sendMessage(_id, msg) {
         if (msg.type === 'yt-ping') return { ok: true };
-        return { ok: true, video: { videoId: 'zjkBMFhNj_g', url: 'https://www.youtube.com/watch?v=zjkBMFhNj_g', title: 'Intro to LLMs', channel: 'Andrej Karpathy', durationSec: 3588, captionLabel: 'English', transcript: '[00:00] hello' } };
+        return { ok: true, video: { videoId: 'zjkBMFhNj_g', url: 'https://www.youtube.com/watch?v=zjkBMFhNj_g', title: 'Intro to LLMs', channel: 'Andrej Karpathy', durationSec: 3588, captionLabel: 'English', transcript: chrome._transcript ?? '[00:00] hello' } };
       },
       async query() { return [{ id: 1, url: 'https://www.youtube.com/watch?v=zjkBMFhNj_g' }]; },
     },
@@ -59,6 +67,11 @@ function makeChrome() {
     scripting: { async executeScript() {} },
     action: { setBadgeText() {}, setBadgeBackgroundColor() {} },
     notifications: { create: (o) => notifications.push(o) },
+    _offscreenOpen: false,
+    offscreen: {
+      async createDocument(opts) { chrome._offscreenOpts = opts; chrome._offscreenOpen = true; },
+      async closeDocument() { chrome._offscreenOpen = false; },
+    },
   };
   return chrome;
 }
@@ -75,7 +88,14 @@ function send(message, sender = {}) {
   });
 }
 
+// Length of the 1-hour talk measured in the 2026-11-23 build (65,280 characters).
+const LONG_TRANSCRIPT = '[00:00] word '.repeat(5022);
+
 beforeEach(() => {
+  chrome._transcript = undefined;
+  chrome._local.delete('route');
+  chrome.runtime._copied.length = 0;
+  chrome.runtime._copyOk = true;
   chrome._session.clear();
   chrome._created.length = 0;
   chrome._notifications.length = 0;
@@ -232,4 +252,180 @@ test('reloadIfCodeChanged never reloads on Linux, where the extension is loaded 
   assert.equal(await bg.reloadIfCodeChanged(), false);
   chrome.runtime._os = 'mac';
   assert.equal(chrome._reloads, 0);
+});
+
+// ---- route toggle, Claude app, custom prompt ----
+
+const APP_HOST = { ok: true, host_version: '1.1.0', claude_path: '/c', herdr_running: true, claude_app: true };
+
+test('availableRoutes and pickRoute honour a usable stored choice only', () => {
+  assert.deepEqual(bg.availableRoutes(APP_HOST), { browser: true, app: true, terminal: true, herdr: true });
+  assert.deepEqual(bg.availableRoutes(null), { browser: true, app: false, terminal: false, herdr: false });
+  const noHerdr = bg.availableRoutes({ ok: true, claude_path: '/c', herdr_running: false });
+  assert.equal(bg.pickRoute(noHerdr, 'herdr', 'terminal'), 'terminal');
+  assert.equal(bg.pickRoute(noHerdr, 'browser', 'terminal'), 'browser');
+  assert.equal(bg.pickRoute(noHerdr, 'nonsense', 'terminal'), 'terminal');
+  assert.equal(bg.pickRoute(noHerdr, null, 'terminal'), 'terminal');
+});
+
+test('detect reports the available routes, the stored choice and the chosen route', async () => {
+  chrome._native = () => APP_HOST;
+  await chrome.storage.local.set({ route: 'app' });
+  const r = await send({ type: 'detect' });
+  assert.equal(r.route, 'herdr');
+  assert.equal(r.chosen, 'app');
+  assert.equal(r.available.app, true);
+  assert.match(r.labels.herdr, /tab of the Herdr workspace "YouTube summaries"/);
+  assert.equal(r.helperOutdated, false);
+});
+
+test('an old helper is flagged as out of date', async () => {
+  chrome._native = () => ({ ok: true, host_version: '1.0.0', claude_path: '/c', herdr_running: true });
+  const r = await send({ type: 'detect' });
+  assert.equal(r.helperOutdated, true);
+  assert.equal(r.available.app, false);
+});
+
+test('the Code choice sends route terminal even with Herdr running', async () => {
+  const seen = [];
+  chrome._native = (m) => { seen.push(m); return m.type === 'detect' ? APP_HOST : { ok: true, route: 'terminal', terminal: 'Terminal' }; };
+  const r = await send({ type: 'summarize', tabId: 1, bullets: 5, route: 'terminal' });
+  assert.equal(r.route, 'terminal');
+  assert.equal(seen.find((m) => m.type === 'summarize').route, 'terminal');
+});
+
+test('the stored route is used by the keyboard shortcut path', async () => {
+  const seen = [];
+  chrome._native = (m) => { seen.push(m); return m.type === 'detect' ? APP_HOST : { ok: true, route: 'terminal', terminal: 'Terminal' }; };
+  await chrome.storage.local.set({ route: 'terminal' });
+  await chrome._listeners.command('summarize-video');
+  assert.equal(seen.find((m) => m.type === 'summarize').route, 'terminal');
+});
+
+test('the Herdr route reports the tab and the shared workspace', async () => {
+  chrome._native = (m) => (m.type === 'detect' ? APP_HOST : { ok: true, route: 'herdr', tab_label: 'YT: Intro', workspace_label: 'YouTube summaries', message: 'm' });
+  await send({ type: 'summarize', tabId: 1, bullets: 5, route: 'herdr' });
+  assert.match(chrome._notifications.at(-1).message, /Herdr tab "YT: Intro" of workspace "YouTube summaries"/);
+});
+
+test('a short video goes whole into the Claude app link, with nothing on the clipboard', async () => {
+  const seen = [];
+  chrome._native = (m) => { seen.push(m); return m.type === 'detect' ? APP_HOST : { ok: true, route: 'app' }; };
+  const r = await send({ type: 'summarize', tabId: 1, bullets: 10, route: 'app' });
+  assert.equal(r.ok, true);
+  assert.equal(r.route, 'app');
+  assert.equal(r.pasteNeeded, false);
+  const open = seen.find((m) => m.type === 'open-app');
+  assert.match(open.prefill, /^Summarize this YouTube video in exactly 10 bullet points/);
+  assert.match(open.prefill, /TRANSCRIPT\n\[00:00\] hello$/);
+  assert.equal(chrome.runtime._copied.length, 0);
+  assert.match(chrome._notifications.at(-1).message, /holds the prompt and transcript\. Press Enter\.$/);
+  assert.equal(chrome._created.length, 0);
+});
+
+test('a long transcript goes on the clipboard through the offscreen document; the link carries the instructions', async () => {
+  chrome._transcript = LONG_TRANSCRIPT;
+  const seen = [];
+  chrome._native = (m) => { seen.push(m); return m.type === 'detect' ? APP_HOST : { ok: true, route: 'app' }; };
+  const r = await send({ type: 'summarize', tabId: 1, bullets: 5, route: 'app' });
+  assert.equal(r.pasteNeeded, true);
+  const open = seen.find((m) => m.type === 'open-app');
+  assert.match(open.prefill, /^Summarize this YouTube video in exactly 5 bullet points/);
+  assert.match(open.prefill, /The video details and the full transcript follow\.\n\n$/);
+  assert.ok(open.prefill.length < 2000);
+  assert.deepEqual(chrome._offscreenOpts.reasons, ['CLIPBOARD']);
+  assert.equal(chrome._offscreenOpen, false);
+  assert.match(chrome.runtime._copied[0], /^VIDEO\n- Title: Intro to LLMs/);
+  assert.ok(chrome.runtime._copied[0].endsWith(LONG_TRANSCRIPT));
+  assert.match(chrome._notifications.at(-1).message, /transcript is on the clipboard\. Press Cmd\+V, then Enter\.$/);
+});
+
+test('the App route names Ctrl+V outside macOS', async () => {
+  chrome._transcript = LONG_TRANSCRIPT;
+  chrome._native = (m) => (m.type === 'detect' ? APP_HOST : { ok: true, route: 'app' });
+  chrome.runtime._os = 'win';
+  await send({ type: 'summarize', tabId: 1, bullets: 5, route: 'app' });
+  chrome.runtime._os = 'mac';
+  assert.match(chrome._notifications.at(-1).message, /Press Ctrl\+V/);
+});
+
+test('the App route falls back to claude.ai when the copy fails', async () => {
+  chrome._transcript = LONG_TRANSCRIPT;
+  chrome._native = (m) => (m.type === 'detect' ? APP_HOST : { ok: true, route: 'app' });
+  chrome.runtime._copyOk = false;
+  const r = await send({ type: 'summarize', tabId: 1, bullets: 5, route: 'app' });
+  assert.equal(r.route, 'browser');
+  assert.equal(chrome._created.length, 1);
+});
+
+test('appHandoff keeps the link under the app and command-line limits', () => {
+  const video = { videoId: 'v', url: 'u', title: 'T', channel: 'C', transcript: '' };
+  const fits = prompt.appHandoff({ ...video, transcript: 'a'.repeat(10000) }, 5);
+  assert.equal(fits.clipboard, null);
+  const tooLong = prompt.appHandoff({ ...video, transcript: 'a'.repeat(14000) }, 5);
+  assert.ok(tooLong.clipboard.endsWith('a'.repeat(14000)));
+  const escapes = prompt.appHandoff({ ...video, transcript: '\u00e9'.repeat(6000) }, 5);
+  assert.ok(escapes.clipboard, 'percent-encoded length over 30,000 moves the transcript to the clipboard');
+});
+
+test('the App route falls back to claude.ai when the helper cannot open the app', async () => {
+  chrome._native = (m) => (m.type === 'detect' ? APP_HOST : { ok: false, reason: 'no-app', message: 'not installed' });
+  const r = await send({ type: 'summarize', tabId: 1, bullets: 5, route: 'app' });
+  assert.equal(r.route, 'browser');
+});
+
+test('a custom prompt replaces the bullet instructions in the Claude Code document', async () => {
+  const seen = [];
+  chrome._native = (m) => { seen.push(m); return m.type === 'detect' ? APP_HOST : { ok: true, route: 'terminal', terminal: 'Terminal' }; };
+  await send({ type: 'summarize', tabId: 1, bullets: 'custom', customPrompt: 'List every tool the speaker names.', route: 'terminal' });
+  const job = seen.find((m) => m.type === 'summarize');
+  assert.equal(job.bullets, 'custom');
+  assert.match(job.document, /## Task\n\nList every tool the speaker names\.\n/);
+  assert.doesNotMatch(job.document, /bullet points/);
+  assert.match(chrome._notifications.at(-1).message, /^Custom-prompt summary/);
+});
+
+test('the stored custom prompt is used for claude.ai when none is passed', async () => {
+  await chrome.storage.sync.set({ bullets: 'custom', customPrompt: 'Give me the three best quotes.' });
+  await send({ type: 'summarize', tabId: 1, route: 'browser' });
+  await chrome.storage.sync.set({ bullets: 5, customPrompt: '' });
+  const token = chrome._created[0].url.split('yt-claude=')[1];
+  const { job } = await send({ type: 'claude-claim-job', token }, { tab: { id: chrome._created[0].id } });
+  assert.match(job.instruction, /^Give me the three best quotes\./);
+});
+
+test('an empty custom prompt falls back to the default instructions, and long ones are capped', () => {
+  assert.equal(prompt.instructionsFor('custom', '   '), prompt.taskText(5));
+  assert.equal(prompt.instructionsFor('custom', 'x'.repeat(5000)).length, prompt.CUSTOM_PROMPT_MAX);
+  assert.equal(prompt.instructionsFor(10, 'ignored'), prompt.taskText(10));
+});
+
+test('Chrome 157+ copies straight from the service worker, without an offscreen document', async () => {
+  const written = [];
+  Object.defineProperty(globalThis.navigator, 'clipboard', { value: { writeText: async (t) => { written.push(t); } }, configurable: true });
+  chrome._offscreenOpts = null;
+  try {
+    assert.equal(await bg.copyToClipboard('hello'), 'service-worker');
+  } finally {
+    delete globalThis.navigator.clipboard;
+  }
+  assert.deepEqual(written, ['hello']);
+  assert.equal(chrome._offscreenOpts, null);
+});
+
+test('a refused service-worker write falls back to the offscreen document', async () => {
+  Object.defineProperty(globalThis.navigator, 'clipboard', { value: { writeText: async () => { throw new Error('NotAllowedError'); } }, configurable: true });
+  try {
+    assert.equal(await bg.copyToClipboard('hi'), 'offscreen');
+  } finally {
+    delete globalThis.navigator.clipboard;
+  }
+  assert.deepEqual(chrome.runtime._copied.at(-1), 'hi');
+});
+
+test('olderVersion compares dotted versions', () => {
+  assert.equal(bg.olderVersion('1.0.0', '1.1.0'), true);
+  assert.equal(bg.olderVersion('1.1.0', '1.1.0'), false);
+  assert.equal(bg.olderVersion('1.10.0', '1.9.0'), false);
+  assert.equal(bg.olderVersion(undefined, '1.1.0'), true);
 });

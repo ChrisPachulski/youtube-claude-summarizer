@@ -20,13 +20,28 @@
     <div class="segmented" role="radiogroup" aria-labelledby="bullets-label">
       <button type="button" role="radio" data-bullets="5" aria-checked="true">5</button>
       <button type="button" role="radio" data-bullets="10" aria-checked="false">10</button>
+      <button type="button" role="radio" data-bullets="custom" aria-checked="false">Custom</button>
     </div>
   </section>
 
-  <section class="row route">
-    <span class="label">Opens in</span>
-    <span id="route" class="route-value">detecting...</span>
+  <section id="custom" class="custom" hidden>
+    <textarea id="custom-prompt" rows="7" spellcheck="true" aria-label="Custom prompt"></textarea>
+    <div class="custom-meta">
+      <button type="button" id="custom-reset" class="link">Reset to default</button>
+      <span id="custom-count"></span>
+    </div>
   </section>
+
+  <section class="row">
+    <span class="label" id="route-label">Opens in</span>
+    <div class="segmented" role="radiogroup" aria-labelledby="route-label">
+      <button type="button" role="radio" data-route="browser" aria-checked="false" disabled>Web</button>
+      <button type="button" role="radio" data-route="app" aria-checked="false" disabled>App</button>
+      <button type="button" role="radio" data-route="terminal" aria-checked="false" disabled>Code</button>
+      <button type="button" role="radio" data-route="herdr" aria-checked="false" disabled>Herdr</button>
+    </div>
+  </section>
+  <p id="route" class="route-detail">detecting...</p>
 
   <button id="summarize" class="primary" type="button" disabled>Summarize</button>
   <p id="status" class="status" role="status" aria-live="polite"></p>
