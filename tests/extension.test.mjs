@@ -400,6 +400,23 @@ test('an empty custom prompt falls back to the default instructions, and long on
   assert.equal(prompt.instructionsFor(10, 'ignored'), prompt.taskText(10));
 });
 
+test('the default instructions summarize from the transcript, then ask for one verdict per bullet', () => {
+  for (const bullets of prompt.BULLET_OPTIONS) {
+    const text = prompt.taskText(bullets);
+    assert.match(text, new RegExp(`^Summarize this YouTube video in exactly ${bullets} bullet points, then fact-check each bullet\\.`));
+    assert.match(text, /bullets from the transcript only/);
+    assert.match(text, /sources outside the video/);
+    for (const verdict of prompt.VERDICTS) assert.ok(text.includes(`  - [${verdict}`), verdict);
+    assert.match(text, /"Checked with web search\." or "Checked from memory, no web search\."/);
+  }
+});
+
+test('the default instructions fit the custom prompt box, so editing them never cuts the fact check', () => {
+  assert.equal(prompt.defaultCustomPrompt(), prompt.taskText(prompt.DEFAULT_BULLETS));
+  for (const bullets of prompt.BULLET_OPTIONS) assert.ok(prompt.taskText(bullets).length <= prompt.CUSTOM_PROMPT_MAX);
+  assert.equal(prompt.instructionsFor('custom', prompt.defaultCustomPrompt()), prompt.defaultCustomPrompt());
+});
+
 test('Chrome 157+ copies straight from the service worker, without an offscreen document', async () => {
   const written = [];
   Object.defineProperty(globalThis.navigator, 'clipboard', { value: { writeText: async (t) => { written.push(t); } }, configurable: true });

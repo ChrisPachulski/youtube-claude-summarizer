@@ -1,6 +1,6 @@
 # YouTube to Claude Summary
 
-A Chrome/Brave extension that summarizes the YouTube video you are watching in 5 or 10 bullet points, or with a prompt you write. It reads the video's captions, then hands them to Claude where you choose in the popup's **Opens in** toggle:
+A Chrome/Brave extension that summarizes the YouTube video you are watching in 5 or 10 bullet points, each with a fact-check verdict, or with a prompt you write. It reads the video's captions, then hands them to Claude where you choose in the popup's **Opens in** toggle:
 
 | Choice | Needs | Summary opens in |
 |---|---|---|
@@ -32,6 +32,7 @@ Skip step 1 on a machine without Claude Code: the extension then always uses cla
 ## How it works
 
 - **Transcript.** The extension asks YouTube's player API for the caption tracks as the iOS app, then as the Android VR app. Those caption links work without the token YouTube's web player now needs. If both fail, it opens the video's own **Show transcript** panel and reads it. It prefers manual captions in your browser language, then auto-generated ones, then any language. Claude writes the summary in English either way.
+- **Fact check.** The default instructions have Claude write the bullets from the transcript alone, so they report what the video says, then check each bullet against sources outside the video. Each bullet ends with one verdict: `[Accurate: source]`, `[Inaccurate: what is true, source]`, `[Disputed: the disagreement, source]`, `[Unverified]` or `[No claim]` (an opinion, a prediction, a personal story or an instruction). The last line reads "Checked with web search." or "Checked from memory, no web search.", so you can tell how much weight the verdicts carry. Claude Code searches the web by itself. On claude.ai and in the app, Claude searches when web search is available to your account ([Anthropic's help page](https://support.claude.com/en/articles/10684626-enable-and-use-web-search)). **Custom** starts from the same text; a custom prompt you saved before 1.3.0 keeps its old wording until you click **Reset to default**.
 - **Detection.** A browser extension cannot see local programs, so `install.py` registers a small native messaging helper (`native_host/`, Python standard library only). The extension asks it on each request whether `claude` exists and whether `herdr status` reports a running server. The helper also searches the usual install folders, because a browser-launched process may have a shorter `PATH` than your terminal.
 - **Claude Code route.** The helper saves the transcript to `~/.yt-claude-summary/transcripts/<date>_<time>_<videoId>.md`, with the instructions and video details at the top, then starts Claude Code in `~/.yt-claude-summary` with a one-line prompt pointing at that file.
   - Herdr: finds the workspace labelled `YouTube summaries` (`herdr workspace list`) and runs `herdr tab create --workspace <id> --label "YT: <title>" --focus`; if there is none, `herdr workspace create --label "YouTube summaries" --focus` and its first tab is renamed. Then `herdr agent start --kind claude -- "<prompt>"` in the new tab's pane.

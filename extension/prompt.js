@@ -13,6 +13,9 @@ export function isLength(value) {
   return LENGTH_OPTIONS.includes(value);
 }
 
+// The verdicts the default instructions ask for, one at the end of each bullet.
+export const VERDICTS = ['Accurate', 'Inaccurate', 'Disputed', 'Unverified', 'No claim'];
+
 export function formatClock(totalSeconds) {
   const s = Math.max(0, Math.floor(Number(totalSeconds) || 0));
   const h = Math.floor(s / 3600);
@@ -23,13 +26,22 @@ export function formatClock(totalSeconds) {
 
 export function taskText(bullets) {
   return [
-    `Summarize this YouTube video in exactly ${bullets} bullet points.`,
+    `Summarize this YouTube video in exactly ${bullets} bullet points, then fact-check each bullet.`,
     '',
     '- Line 1: the video title and channel, nothing else.',
     `- Then exactly ${bullets} bullets, in the order the video covers them. Bullet 1 is the main point.`,
     '- Each bullet: at most 12 words, one idea, plain words. Keep names and numbers; drop filler.',
-    '- Use only the transcript. Write in English.',
-    '- Output only the title line and the bullets. No intro, no notes, no closing line.',
+    '- Write the bullets from the transcript only. They report what the video says, even where it is wrong. Write in English.',
+    '- Then check each bullet against sources outside the video. Search the web if you have a search tool; if not, use what you know.',
+    '- End each bullet with one verdict in square brackets. It does not count toward the 12 words:',
+    '  - [Accurate: source]: a reliable source confirms it.',
+    '  - [Inaccurate: what is true, source]: a reliable source contradicts it.',
+    '  - [Disputed: the disagreement, source]: reliable sources disagree.',
+    '  - [Unverified]: you could not confirm it either way. Use this instead of guessing, and for anything newer than your knowledge that you did not search.',
+    '  - [No claim]: an opinion, a prediction, a personal story or an instruction.',
+    '- A source is a name or a link. Link only a page a search returned; never make one up. Keep the other words in the brackets to 15.',
+    '- Last line: "Checked with web search." or "Checked from memory, no web search."',
+    '- Output only the title line, the bullets and that last line. No intro, no notes.',
   ].join('\n');
 }
 
