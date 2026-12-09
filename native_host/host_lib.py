@@ -59,6 +59,8 @@ SWEEP_STAMP = DATA_DIR / "last_sweep"
 HERDR_STATUS_TIMEOUT_SECONDS = 8
 HERDR_START_TIMEOUT_MS = 20_000                                  # Claude starts on the prompt at once, so "ready" may never come
 HERDR_AGENT_CHECKS = 10                                          # one per second after a start timeout
+HERDR_SHELL_WAIT_SECONDS = 15                                    # a new pane's shell needs time to reach its prompt
+HERDR_SHELL_POLL_SECONDS = 0.5
 VIDEO_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{11}$")
 SAFE_PROMPT_PATTERN = re.compile(r"^[A-Za-z0-9 ._/:,-]+$")       # nothing cmd.exe or a shell would expand
 HERDR_CALLER_VARS = ("HERDR_ENV", "HERDR_PANE_ID", "HERDR_TAB_ID", "HERDR_WORKSPACE_ID")
@@ -376,6 +378,17 @@ def open_summary_tab(herdr: str, env: dict, label: str) -> dict:
     return {"workspace_id": pane["workspace_id"], "tab_id": pane["tab_id"], "pane_id": pane["pane_id"]}
 
 
+def start_agent(herdr: str, pane_id: str, name: str, prompt: str, env: dict) -> dict:
+    """agent start, retried while the pane's shell is still starting: Herdr refuses a pane not yet at its prompt."""
+    argv = ["agent", "start", name, "--kind", "claude", "--pane", pane_id, "--timeout", str(HERDR_START_TIMEOUT_MS), "--", prompt]
+    deadline = time.monotonic() + HERDR_SHELL_WAIT_SECONDS
+    started = run_herdr(herdr, argv, env, HERDR_START_TIMEOUT_MS / 1000 + 15)
+    while started.get("error", {}).get("code") == "agent_pane_busy" and time.monotonic() < deadline:
+        time.sleep(HERDR_SHELL_POLL_SECONDS)
+        started = run_herdr(herdr, argv, env, HERDR_START_TIMEOUT_MS / 1000 + 15)
+    return started
+
+
 def launch_herdr(found: dict, job: dict, prompt: str, now: dt.datetime) -> dict:
     herdr, env = found["herdr_path"], found["env"]
     label = tab_label(job["title"])
@@ -384,7 +397,7 @@ def launch_herdr(found: dict, job: dict, prompt: str, now: dt.datetime) -> dict:
     record_tab(WORKSPACE_REGISTRY, opened["workspace_id"], tab_id, label, now.timestamp())
     raised = focus_herdr_window(env)
     name = agent_name(job["video_id"], now)
-    started = run_herdr(herdr, ["agent", "start", name, "--kind", "claude", "--pane", pane_id, "--timeout", str(HERDR_START_TIMEOUT_MS), "--", prompt], env, HERDR_START_TIMEOUT_MS / 1000 + 15)
+    started = start_agent(herdr, pane_id, name, prompt, env)
     error = started.get("error", {}).get("code")
     if error and not claude_in_pane(herdr, pane_id, env):
         run_herdr(herdr, ["tab", "close", tab_id], env, 15)  # closing the last tab also closes the workspace

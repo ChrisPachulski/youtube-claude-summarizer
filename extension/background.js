@@ -21,6 +21,8 @@ const JOB_TTL_MS = 10 * 60 * 1000;
 const YT_VIDEO_URL = /^https:\/\/(www|m)\.youtube\.com\/(watch\?|shorts\/|live\/)/;
 
 export const ROUTES = ['browser', 'app', 'terminal', 'herdr'];
+// Short names for a route that failed, in the fallback message.
+const ROUTE_NAMES = { herdr: 'Herdr', terminal: 'Claude Code terminal', app: 'Claude app' };
 const ROUTE_LABELS = {
   herdr: 'Claude Code in a new tab of the Herdr workspace "YouTube summaries"',
   terminal: 'Claude Code in a new terminal window',
@@ -266,6 +268,7 @@ async function summarizeTab(tab, options = {}) {
     progress('Checking where to open it...');
     const detection = await detectRoute();
     const route = pickRoute(detection.available, options.route ?? detection.preference, detection.route);
+    let fallbackReason = null;
     if (route === 'app') {
       progress(`Opening ${ROUTE_LABELS.app}...`);
       const reply = await openClaudeApp(video, length, customPrompt).catch((err) => ({ ok: false, message: err.message }));
@@ -277,7 +280,8 @@ async function summarizeTab(tab, options = {}) {
         done(`Claude app opened for the ${what} summary of "${video.title}": ${next}`);
         return { ok: true, route: 'app', pasteNeeded: reply.pasteNeeded };
       }
-      progress(`Claude app failed (${reply.message}); using claude.ai instead...`);
+      fallbackReason = `${ROUTE_NAMES.app} failed: ${reply.message}`;
+      progress(`${fallbackReason}. Using claude.ai instead...`);
     } else if (route !== 'browser') {
       progress(`Opening ${ROUTE_LABELS[route]}...`);
       const job = { type: 'summarize', route, video_id: video.videoId, title: video.title, bullets: length, document: buildDocument(video, length, customPrompt) };
@@ -287,11 +291,14 @@ async function summarizeTab(tab, options = {}) {
         done(`${what} summary of "${video.title}" started in ${where}. ${reply.message || ''}`.trim());
         return { ok: true, route: reply.route, ...reply };
       }
-      progress(`Claude Code launch failed (${reply.message}); using claude.ai instead...`);
+      fallbackReason = `${ROUTE_NAMES[route]} failed: ${reply.message}`;
+      progress(`${fallbackReason}. Using claude.ai instead...`);
     }
     await openClaudeWeb(video, length, customPrompt);
-    broadcast({ state: 'working', text: 'Opened claude.ai; sending the transcript...' });
-    return { ok: true, route: 'browser' };
+    // The popup closes when claude.ai takes focus, so the reason also goes in a notification that stays.
+    if (fallbackReason) notify('YouTube summary sent to claude.ai instead', fallbackReason);
+    broadcast({ state: 'working', text: fallbackReason ? `${fallbackReason}. Opened claude.ai instead; sending the transcript...` : 'Opened claude.ai; sending the transcript...' });
+    return fallbackReason ? { ok: true, route: 'browser', fallbackReason } : { ok: true, route: 'browser' };
   } catch (err) {
     failed(err.message);
     return { ok: false, message: err.message };

@@ -208,6 +208,43 @@ def test_later_summaries_open_a_tab_in_the_same_workspace(host, tmp_path, monkey
     assert result["tab_id"] == "w7:t3" and result["workspace_id"] == "w7"
 
 
+def busy_then(replies: list[dict], run_herdr):
+    """Wrap a herdr stub so agent start answers each of replies in turn, then the stub's own reply."""
+    queue = list(replies)
+
+    def wrapped(herdr, args, env, timeout):
+        if args[:2] == ["agent", "start"] and queue:
+            run_herdr(herdr, args, env, timeout)
+            return queue.pop(0)
+        return run_herdr(herdr, args, env, timeout)
+
+    return wrapped
+
+
+BUSY = {"error": {"code": "agent_pane_busy", "message": "agent target pane w1:p1 is not an available shell"}}
+
+
+def test_launch_herdr_waits_for_a_new_pane_shell_to_reach_its_prompt(host, tmp_path, monkeypatch):
+    run_herdr, calls = herdr_stub({"result": {"type": "agent_started"}}, "claude")
+    monkeypatch.setattr(host, "run_herdr", busy_then([BUSY, BUSY], run_herdr))
+    monkeypatch.setattr(host.time, "sleep", lambda _s: None)
+    result = host.launch_herdr(found(tmp_path), JOB, "Summarize it", NOW)
+    assert sum(c[:2] == ["agent", "start"] for c in calls) == 3
+    assert result["route"] == "herdr" and not any(c[:2] == ["tab", "close"] for c in calls)
+
+
+def test_launch_herdr_gives_up_on_a_pane_that_stays_busy(host, tmp_path, monkeypatch):
+    run_herdr, calls = herdr_stub(BUSY, None)
+    clock = iter(range(0, 1000, 5))
+    monkeypatch.setattr(host, "run_herdr", run_herdr)
+    monkeypatch.setattr(host.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(host.time, "monotonic", lambda: next(clock))
+    with pytest.raises(RuntimeError, match="agent_pane_busy"):
+        host.launch_herdr(found(tmp_path), JOB, "Summarize it", NOW)
+    assert sum(c[:2] == ["agent", "start"] for c in calls) == 3  # deadline 15 s on a clock that moves 5 s per read
+    assert ["tab", "close", "w1:t1"] in calls
+
+
 def test_launch_herdr_reports_trust_prompt_as_blocked(host, tmp_path, monkeypatch):
     run_herdr, _calls = herdr_stub({"error": {"code": "agent_not_ready"}}, "claude")
     monkeypatch.setattr(host, "run_herdr", run_herdr)
