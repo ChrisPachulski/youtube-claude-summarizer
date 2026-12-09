@@ -149,6 +149,22 @@ test('summarize falls back to claude.ai when the native launch fails', async () 
   assert.deepEqual(chrome.windows._focused.at(-1), [7, { focused: true, drawAttention: true }]);
 });
 
+test('a fallback to claude.ai says which route failed and why, in a notification that outlives the popup', async () => {
+  chrome._native = (m) => (m.type === 'detect' ? { ok: true, claude_path: '/c', herdr_running: true } : { ok: false, message: 'herdr agent start failed: agent_pane_busy' });
+  const r = await send({ type: 'summarize', tabId: 1, bullets: 5, route: 'herdr' });
+  assert.equal(r.route, 'browser');
+  assert.match(r.fallbackReason, /^Herdr failed: herdr agent start failed: agent_pane_busy$/);
+  const note = chrome._notifications.find((n) => n.title === 'YouTube summary sent to claude.ai instead');
+  assert.equal(note?.message, r.fallbackReason);
+});
+
+test('a claude.ai route chosen on purpose raises no fallback notification', async () => {
+  const r = await send({ type: 'summarize', tabId: 1, bullets: 5 });
+  assert.equal(r.route, 'browser');
+  assert.equal(r.fallbackReason, undefined);
+  assert.equal(chrome._notifications.length, 0);
+});
+
 test('a claude.ai job is claimable by token and again by tab after a reload, until sent', async () => {
   await send({ type: 'summarize', tabId: 1, bullets: 5 });
   const tab = chrome._created[0];
