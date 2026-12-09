@@ -430,7 +430,7 @@ def test_prune_tabs_still_closes_workspaces_recorded_before_tabs(host, tmp_path,
         {"workspace_id": "w5", "label": "YT: e", "created": now - 2 * DAY},
     ]
     host.save_registry(registry, entries)
-    live = {"w1": {"label": "YT: a", "focused": False}, "w2": {"label": "renamed by Chris", "focused": False}, "w3": {"label": "YT: c", "focused": True}}
+    live = {"w1": {"label": "YT: a", "focused": False}, "w2": {"label": "renamed by user", "focused": False}, "w3": {"label": "YT: c", "focused": True}}
     calls = []
 
     def run_herdr(_h, args, _env, _t):
@@ -470,7 +470,7 @@ def test_launch_herdr_records_tab_and_raises_window(host, tmp_path, monkeypatch)
         ("/Users/x/.local/bin/herdr", True),
         ("herdr --session work", True),
         (r"C:\Users\x\bin\herdr.exe", True),
-        ("/Users/x/.local/bin/herdr --machine Hyperdrive api snapshot", False),
+        ("/Users/x/.local/bin/herdr --machine othermachine api snapshot", False),
         ("/Users/x/.local/bin/herdr server", False),
         ("/Users/x/Herdr Core.app/Contents/MacOS/herdr-core hold", False),
     ],
