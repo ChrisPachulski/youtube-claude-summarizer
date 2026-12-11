@@ -427,6 +427,16 @@ test('the default instructions summarize from the transcript, then ask for one v
   }
 });
 
+test('the default instructions carry the creator\'s point of view, not only the facts', () => {
+  for (const bullets of prompt.BULLET_OPTIONS) {
+    const text = prompt.taskText(bullets);
+    assert.match(text, /tells a story from a point of view/);
+    assert.match(text, /Bullet 1: the point the creator is making, and why they made this video\./);
+    assert.match(text, /what it does for the creator's point/);
+    assert.match(text, /The last bullet: what the creator wants the viewer to take away or do\./);
+  }
+});
+
 test('the default instructions fit the custom prompt box, so editing them never cuts the fact check', () => {
   assert.equal(prompt.defaultCustomPrompt(), prompt.taskText(prompt.DEFAULT_BULLETS));
   for (const bullets of prompt.BULLET_OPTIONS) assert.ok(prompt.taskText(bullets).length <= prompt.CUSTOM_PROMPT_MAX);
