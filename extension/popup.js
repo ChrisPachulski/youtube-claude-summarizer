@@ -6,6 +6,7 @@ const ROUTE_UNAVAILABLE = {
   app: 'Claude desktop app not found by the helper.',
   terminal: 'Claude Code not found by the helper.',
   herdr: 'Needs Claude Code and a running Herdr server.',
+  ide: 'Needs VS Code, Cursor, Windsurf, VS Code Insiders or VSCodium with Anthropic\'s Claude Code extension.',
 };
 
 const els = {
@@ -78,7 +79,7 @@ async function loadRoute() {
   els.routeButtons.forEach((b) => {
     const usable = Boolean(available[b.dataset.route]);
     b.disabled = !usable;
-    b.title = usable ? '' : (detection?.host ? ROUTE_UNAVAILABLE[b.dataset.route] : `Native helper not reachable: ${detection?.error || 'not installed'}. Run install.py.`);
+    b.title = usable ? '' : (detection?.host && detection.helperOutdated ? 'Helper is out of date: run install.py again.' : detection?.host ? ROUTE_UNAVAILABLE[b.dataset.route] : `Native helper not reachable: ${detection?.error || 'not installed'}. Run install.py.`);
   });
   route = detection?.chosen || 'browser';
   showRoute(route);

@@ -1,6 +1,6 @@
 // Service worker: picks the route and runs a summary.
 //
-// Routes. The popup's Web / App / Code / Herdr toggle picks one (stored per machine);
+// Routes. The popup's Web / App / Code / Herdr / IDE toggle picks one (stored per machine);
 // a route this machine cannot use falls back to the automatic choice, which is the
 // first of herdr, terminal, browser that the native host (native_host/) reports:
 //   herdr    - Claude Code installed and a Herdr server running: a new tab in the one
@@ -9,6 +9,9 @@
 //   app      - Claude desktop app installed: the helper opens a new chat through the
 //              app's claude:// link with the message filled in; a transcript too long for
 //              the link goes on the clipboard (browser API, the same on every OS).
+//   ide      - Anthropic's Claude Code extension in VS Code, Cursor, Windsurf, VS Code
+//              Insiders or VSCodium: the helper opens <scheme>://anthropic.claude-code/open
+//              with the prompt filled in; the user presses Enter there.
 //   browser  - always: new claude.ai conversation. Every other route falls back to it.
 
 import { appHandoff, buildBrowserParts, buildDocument, CUSTOM, DEFAULT_BULLETS, isLength } from './prompt.js';
@@ -20,17 +23,18 @@ const SUMMARIZE_TIMEOUT_MS = 120000;
 const JOB_TTL_MS = 10 * 60 * 1000;
 const YT_VIDEO_URL = /^https:\/\/(www|m)\.youtube\.com\/(watch\?|shorts\/|live\/)/;
 
-export const ROUTES = ['browser', 'app', 'terminal', 'herdr'];
+export const ROUTES = ['browser', 'app', 'terminal', 'herdr', 'ide'];
 // Short names for a route that failed, in the fallback message.
-const ROUTE_NAMES = { herdr: 'Herdr', terminal: 'Claude Code terminal', app: 'Claude app' };
+const ROUTE_NAMES = { herdr: 'Herdr', terminal: 'Claude Code terminal', app: 'Claude app', ide: 'IDE' };
 const ROUTE_LABELS = {
   herdr: 'Claude Code in a new tab of the Herdr workspace "YouTube summaries"',
   terminal: 'Claude Code in a new terminal window',
   app: 'a new chat in the Claude app',
+  ide: 'a new Claude Code tab in your editor, prompt filled in',
   browser: 'a new claude.ai conversation',
 };
-// Oldest helper that understands routes, custom prompts and the app.
-const MIN_HOST_VERSION = '1.1.0';
+// Oldest helper that understands routes, custom prompts, the app and the IDE.
+const MIN_HOST_VERSION = '1.2.0';
 
 export function isVideoUrl(url) {
   return YT_VIDEO_URL.test(url || '');
@@ -72,6 +76,7 @@ export function availableRoutes(found) {
     app: ok && Boolean(found.claude_app),
     terminal: ok && Boolean(found.claude_path),
     herdr: ok && Boolean(found.claude_path) && Boolean(found.herdr_running),
+    ide: ok && Array.isArray(found.ide_editors) && found.ide_editors.length > 0,
   };
 }
 
@@ -284,9 +289,13 @@ async function summarizeTab(tab, options = {}) {
       progress(`${fallbackReason}. Using claude.ai instead...`);
     } else if (route !== 'browser') {
       progress(`Opening ${ROUTE_LABELS[route]}...`);
-      const job = { type: 'summarize', route, video_id: video.videoId, title: video.title, bullets: length, document: buildDocument(video, length, customPrompt) };
+      const job = { type: route === 'ide' ? 'open-ide' : 'summarize', route, video_id: video.videoId, title: video.title, bullets: length, document: buildDocument(video, length, customPrompt) };
       const reply = await nativeRequest(job, SUMMARIZE_TIMEOUT_MS).catch((err) => ({ ok: false, message: err.message }));
       if (reply.ok) {
+        if (route === 'ide') {
+          done(`${what} summary of "${video.title}": the prompt is filled in in ${reply.editor || 'your editor'}'s Claude Code tab. Press Enter in the editor to run it.`);
+          return { ok: true, route: 'ide', ...reply };
+        }
         const where = reply.route === 'herdr' ? `Herdr tab "${reply.tab_label}" of workspace "${reply.workspace_label}"` : `${reply.terminal} window`;
         done(`${what} summary of "${video.title}" started in ${where}. ${reply.message || ''}`.trim());
         return { ok: true, route: reply.route, ...reply };
