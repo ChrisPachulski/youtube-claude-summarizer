@@ -1,8 +1,8 @@
 // Service worker: picks the route and runs a summary.
 //
-// Routes. The popup's Web / App / Code / Herdr / IDE toggle picks one (stored per machine);
-// a route this machine cannot use falls back to the automatic choice, which is the
-// first of herdr, terminal, browser that the native host (native_host/) reports:
+// Routes. The popup's "Opens in" dropdown (Web / App / Code / Herdr / IDE) picks one (stored
+// per machine). With no stored choice, or one this machine cannot use, the route is browser.
+// What the native host (native_host/) reports decides which routes this machine can use:
 //   herdr    - Claude Code installed and a Herdr server running: a new tab in the one
 //              Herdr workspace every summary shares.
 //   terminal - Claude Code installed: new terminal window running Claude Code.
@@ -64,11 +64,6 @@ function nativeRequest(message, timeoutMs) {
   });
 }
 
-export function routeFromDetection(found) {
-  if (!found?.ok || !found.claude_path) return 'browser';
-  return found.herdr_running ? 'herdr' : 'terminal';
-}
-
 export function availableRoutes(found) {
   const ok = Boolean(found?.ok);
   return {
@@ -80,9 +75,9 @@ export function availableRoutes(found) {
   };
 }
 
-// The stored choice when this machine can use it, else the automatic route.
-export function pickRoute(available, preference, automatic) {
-  return ROUTES.includes(preference) && available[preference] ? preference : automatic;
+// The stored choice when this machine can use it, else Web.
+export function pickRoute(available, preference) {
+  return ROUTES.includes(preference) && available[preference] ? preference : 'browser';
 }
 
 export function olderVersion(version, minimum) {
@@ -96,12 +91,12 @@ export function olderVersion(version, minimum) {
 
 async function detectRoute() {
   const { forceRoute, route: preference } = await chrome.storage.local.get(['forceRoute', 'route']);
-  const finish = (r) => ({ ...r, preference: preference || null, chosen: pickRoute(r.available, preference, r.route) });
+  const finish = (r) => ({ ...r, preference: preference || null, chosen: pickRoute(r.available, preference) });
   // Developer override, see README.
   if (forceRoute === 'browser') return finish({ route: 'browser', available: availableRoutes(null), host: false, error: 'forced to claude.ai by forceRoute' });
   try {
     const found = await nativeRequest({ type: 'detect' }, DETECT_TIMEOUT_MS);
-    return finish({ route: routeFromDetection(found), available: availableRoutes(found), host: true, detect: found, helperOutdated: olderVersion(found?.host_version, MIN_HOST_VERSION) });
+    return finish({ route: 'browser', available: availableRoutes(found), host: true, detect: found, helperOutdated: olderVersion(found?.host_version, MIN_HOST_VERSION) });
   } catch (err) {
     return finish({ route: 'browser', available: availableRoutes(null), host: false, error: err.message });
   }
@@ -272,7 +267,7 @@ async function summarizeTab(tab, options = {}) {
     const video = await fetchVideo(tab.id);
     progress('Checking where to open it...');
     const detection = await detectRoute();
-    const route = pickRoute(detection.available, options.route ?? detection.preference, detection.route);
+    const route = pickRoute(detection.available, options.route ?? detection.preference);
     let fallbackReason = null;
     if (route === 'app') {
       progress(`Opening ${ROUTE_LABELS.app}...`);

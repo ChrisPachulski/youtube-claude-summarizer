@@ -63,6 +63,21 @@ h1 { font-size: 14px; font-weight: 600; margin: 0; }
 .segmented button { min-width: 0; padding: 4px 8px; }
 .segmented button[data-bullets] { min-width: 44px; }
 
+.select {
+  flex: 1;
+  min-width: 0;
+  max-width: 210px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--seg-bg);
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+.select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.select option:disabled { color: var(--muted); }
+
 .route-detail { margin: -4px 0 10px; color: var(--muted); font-size: 12px; text-align: right; overflow-wrap: anywhere; }
 
 .custom { margin: 0 0 10px; }

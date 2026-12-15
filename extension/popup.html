@@ -33,14 +33,14 @@
   </section>
 
   <section class="row">
-    <span class="label" id="route-label">Opens in</span>
-    <div class="segmented" role="radiogroup" aria-labelledby="route-label">
-      <button type="button" role="radio" data-route="browser" aria-checked="false" disabled>Web</button>
-      <button type="button" role="radio" data-route="app" aria-checked="false" disabled>App</button>
-      <button type="button" role="radio" data-route="terminal" aria-checked="false" disabled>Code</button>
-      <button type="button" role="radio" data-route="herdr" aria-checked="false" disabled>Herdr</button>
-      <button type="button" role="radio" data-route="ide" aria-checked="false" disabled>IDE</button>
-    </div>
+    <label class="label" for="route-select">Opens in</label>
+    <select id="route-select" class="select" aria-describedby="route">
+      <option value="browser" selected>Web (claude.ai)</option>
+      <option value="app" disabled>App (Claude desktop)</option>
+      <option value="terminal" disabled>Code (terminal)</option>
+      <option value="herdr" disabled>Herdr</option>
+      <option value="ide" disabled>IDE (VS Code, Cursor…)</option>
+    </select>
   </section>
   <p id="route" class="route-detail">detecting...</p>
 

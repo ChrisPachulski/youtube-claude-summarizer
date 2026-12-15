@@ -20,7 +20,7 @@ const els = {
   customReset: document.getElementById('custom-reset'),
   customCount: document.getElementById('custom-count'),
   lengthButtons: [...document.querySelectorAll('[data-bullets]')],
-  routeButtons: [...document.querySelectorAll('[data-route]')],
+  routeSelect: document.getElementById('route-select'),
 };
 
 let currentTab = null;
@@ -36,9 +36,25 @@ function showLength(value) {
   els.custom.hidden = value !== CUSTOM;
 }
 
+const routeOptions = () => [...els.routeSelect.options];
+
+function unavailableReason(value) {
+  if (detection?.host && detection.helperOutdated) return 'Helper is out of date: run install.py again.';
+  if (detection?.host) return ROUTE_UNAVAILABLE[value] || 'Not available on this machine.';
+  return `Native helper not reachable: ${detection?.error || 'not installed'}. Run install.py.`;
+}
+
 function showRoute(value) {
-  els.routeButtons.forEach((b) => b.setAttribute('aria-checked', String(b.dataset.route === value)));
-  els.route.textContent = detection?.labels?.[value] || '';
+  els.routeSelect.value = value;
+  const stored = detection?.preference;
+  const staleName = routeOptions().find((o) => o.value === stored)?.dataset.name;
+  if (stored && staleName && !detection?.available?.[stored]) {
+    els.route.textContent = `${staleName} is unavailable: ${unavailableReason(stored)} Using Web.`;
+  } else if (detection?.helperOutdated) {
+    els.route.textContent = 'Helper is out of date: run install.py again.';
+  } else {
+    els.route.textContent = detection?.labels?.[value] || '';
+  }
 }
 
 function setStatus(state, text) {
@@ -76,14 +92,15 @@ async function loadTab() {
 async function loadRoute() {
   detection = await chrome.runtime.sendMessage({ type: 'detect' });
   const available = detection?.available || { browser: true };
-  els.routeButtons.forEach((b) => {
-    const usable = Boolean(available[b.dataset.route]);
-    b.disabled = !usable;
-    b.title = usable ? '' : (detection?.host && detection.helperOutdated ? 'Helper is out of date: run install.py again.' : detection?.host ? ROUTE_UNAVAILABLE[b.dataset.route] : `Native helper not reachable: ${detection?.error || 'not installed'}. Run install.py.`);
+  routeOptions().forEach((o) => {
+    const usable = Boolean(available[o.value]);
+    o.dataset.name ||= o.textContent;
+    o.disabled = !usable;
+    o.textContent = usable ? o.dataset.name : `${o.dataset.name} — unavailable`;
+    o.title = usable ? '' : unavailableReason(o.value);
   });
-  route = detection?.chosen || 'browser';
+  route = available[detection?.chosen] ? detection.chosen : 'browser';
   showRoute(route);
-  if (detection?.helperOutdated) els.route.textContent = 'Helper is out of date: run install.py again.';
 }
 
 async function loadShortcut() {
@@ -99,12 +116,13 @@ els.lengthButtons.forEach((b) => b.addEventListener('click', async () => {
   if (length === CUSTOM) els.customPrompt.focus();
 }));
 
-els.routeButtons.forEach((b) => b.addEventListener('click', async () => {
-  if (b.disabled) return;
-  route = b.dataset.route;
+els.routeSelect.addEventListener('change', async () => {
+  if (els.routeSelect.selectedOptions[0]?.disabled) { showRoute(route); return; }
+  route = els.routeSelect.value;
+  if (detection) detection.preference = route;
   showRoute(route);
   await chrome.storage.local.set({ route });
-}));
+});
 
 els.customPrompt.addEventListener('input', () => {
   showCount();
