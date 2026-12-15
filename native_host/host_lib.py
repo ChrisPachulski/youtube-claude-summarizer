@@ -13,6 +13,11 @@ Requests:
            all summaries share; route "terminal": a new terminal window; no
            route: Herdr when a Herdr server is running, else a terminal.
            bullets is 5, 10 or "custom" (the document carries the user's prompt).
+    {"type": "open-ide", "video_id", "title", "bullets", "document"}
+        -> writes the transcript document like "summarize", then opens
+           <scheme>://anthropic.claude-code/open?prompt=... in the first editor
+           that has Anthropic's Claude Code extension (VS Code, Cursor, Windsurf,
+           VS Code Insiders, VSCodium). The prompt is filled in, not sent.
     {"type": "open-app", "prefill"}
         -> opens a new chat in the Claude desktop app through its claude://
            link, message box filled with prefill, with the OS's own URL opener.
@@ -42,7 +47,7 @@ from pathlib import Path
 ###############################################################################
 
 HOST_NAME = "com.ytclaude.summarizer"
-HOST_VERSION = "1.1.0"
+HOST_VERSION = "1.2.0"
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 DATA_DIR = Path(os.environ.get("YT_CLAUDE_HOME") or Path.home() / ".yt-claude-summary")
@@ -72,6 +77,17 @@ CLAUDE_APP_URL = "claude://claude.ai/new"
 APP_PREFILL_MAX_CHARS = 14_336                                   # the app keeps at most this much of ?q=
 APP_URL_MAX_CHARS = 30_000                                       # under Windows' 32,767-character command line
 CLAUDE_APP_BUNDLE_ID = "com.anthropic.claudefordesktop"
+# Folder VS Code and its forks give the Claude Code extension.
+IDE_EXTENSION_GLOB = "anthropic.claude-code-*"
+# (name, URL scheme, folder under the home dir), in preference order.
+IDE_EDITORS = (
+    ("VS Code", "vscode", ".vscode"),
+    ("Cursor", "cursor", ".cursor"),
+    ("Windsurf", "windsurf", ".windsurf"),
+    ("VS Code Insiders", "vscode-insiders", ".vscode-insiders"),
+    ("VSCodium", "vscodium", ".vscode-oss"),
+)
+IDE_OPEN_URL = "{scheme}://anthropic.claude-code/open"
 LOGGER = logging.getLogger("yt_claude_host")
 
 ###############################################################################
@@ -173,13 +189,27 @@ def herdr_server_running(herdr: str, env: dict) -> bool:
     return bool(server.get("running")) and server.get("compatible", True) is not False
 
 
+def ide_editors(home: Path | None = None) -> list[dict]:
+    """Editors whose extensions folder holds Anthropic's Claude Code extension, in preference order."""
+    home = home or Path.home()
+    found = []
+    for name, scheme, folder in IDE_EDITORS:
+        try:
+            installed = any(p.is_dir() for p in (home / folder / "extensions").glob(IDE_EXTENSION_GLOB))
+        except OSError:
+            installed = False
+        if installed:
+            found.append({"name": name, "scheme": scheme})
+    return found
+
+
 def detect(config: dict) -> dict:
     search_path = augmented_path(os.environ.get("PATH", ""), extra_bin_dirs())
     env = tool_environment(search_path)
     claude = find_executable("claude", config.get("claude_path"), search_path)
     herdr = find_executable("herdr", config.get("herdr_path"), search_path)
     running = bool(herdr) and herdr_server_running(herdr, env)
-    return {"ok": True, "host_version": HOST_VERSION, "platform": sys.platform, "claude_path": claude, "herdr_path": herdr, "herdr_running": running, "claude_app": claude_app_installed(env), "data_dir": str(DATA_DIR), "env": env}
+    return {"ok": True, "host_version": HOST_VERSION, "platform": sys.platform, "claude_path": claude, "herdr_path": herdr, "herdr_running": running, "claude_app": claude_app_installed(env), "ide_editors": ide_editors(), "data_dir": str(DATA_DIR), "env": env}
 
 
 def public_detection(found: dict) -> dict:
@@ -211,12 +241,12 @@ def write_transcript(job: dict, now: dt.datetime) -> Path:
     return path
 
 
-def cli_prompt(relative_file: str, bullets: int | str) -> str:
+def cli_prompt(relative_file: str, bullets: int | str, check_safe: bool = True) -> str:
     if bullets == CUSTOM_PROMPT:
         prompt = f"Do the task for the YouTube video in {relative_file}. Read that file first: it holds the instructions, the video details and the transcript."
     else:
         prompt = f"Summarize the YouTube video in {relative_file} in exactly {bullets} bullet points. Read that file first: it holds the instructions, the video details and the transcript."
-    if not SAFE_PROMPT_PATTERN.match(prompt):
+    if check_safe and not SAFE_PROMPT_PATTERN.match(prompt):
         raise ValueError(f"prompt has characters a shell could expand: {prompt!r}")
     return prompt
 
@@ -459,16 +489,47 @@ def claude_app_link(prefill: str) -> str:
     return url
 
 
-def open_claude_app(env: dict, prefill: str = "") -> dict:
-    if not claude_app_installed(env):
-        return {"ok": False, "reason": "no-app", "message": "The Claude desktop app is not installed on this machine."}
-    url = claude_app_link(prefill)
+def open_url(url: str, env: dict) -> None:
+    """Hand a URL to the OS's default handler for its scheme."""
     argv = url_opener(url, env)
     if argv is None:
         os.startfile(url)  # noqa: S606 -- Windows ShellExecute, the documented way to open a URL scheme
     else:
         detached_popen(argv, env, DATA_DIR)
+
+
+def open_claude_app(env: dict, prefill: str = "") -> dict:
+    if not claude_app_installed(env):
+        return {"ok": False, "reason": "no-app", "message": "The Claude desktop app is not installed on this machine."}
+    open_url(claude_app_link(prefill), env)
     return {"ok": True, "route": "app", "message": "Claude app opened on a new chat."}
+
+
+###############################################################################
+# IDE route: Claude Code extension in VS Code or a fork
+###############################################################################
+
+
+def ide_link(scheme: str, prompt: str) -> str:
+    """Link that opens a Claude Code tab in the focused editor window with the prompt filled in, not sent."""
+    url = f"{IDE_OPEN_URL.format(scheme=scheme)}?prompt={urllib.parse.quote(prompt, safe='')}"
+    if len(url) > APP_URL_MAX_CHARS:
+        raise ValueError(f"editor link too long ({len(url)} chars, limit {APP_URL_MAX_CHARS})")
+    return url
+
+
+def open_ide(message: dict, now: dt.datetime, env: dict, editors: list[dict] | None = None) -> dict:
+    editors = ide_editors() if editors is None else editors
+    if not editors:
+        return {"ok": False, "reason": "no-ide", "message": "No VS Code, Cursor, Windsurf, VS Code Insiders or VSCodium with Anthropic's Claude Code extension was found."}
+    editor = editors[0]
+    sweep({"env": env}, now.timestamp())
+    job = validate_job(message)
+    path = write_transcript(job, now)
+    prompt = cli_prompt(str(path.absolute()), job["bullets"], check_safe=False)
+    open_url(ide_link(editor["scheme"], prompt), env)
+    note = f"The prompt is filled in in {editor['name']}'s Claude Code tab. Press Enter there to send it."
+    return {"ok": True, "route": "ide", "editor": editor["name"], "scheme": editor["scheme"], "message": note, "transcript_path": str(path)}
 
 
 ###############################################################################
@@ -652,6 +713,9 @@ def handle(message: dict, config: dict) -> dict:
         return public_detection(found)
     if kind == "summarize":
         return summarize(message, config, dt.datetime.now().astimezone())
+    if kind == "open-ide":
+        search_path = augmented_path(os.environ.get("PATH", ""), extra_bin_dirs())
+        return open_ide(message, dt.datetime.now().astimezone(), tool_environment(search_path))
     if kind == "open-app":
         search_path = augmented_path(os.environ.get("PATH", ""), extra_bin_dirs())
         return open_claude_app(tool_environment(search_path), str(message.get("prefill", "")))

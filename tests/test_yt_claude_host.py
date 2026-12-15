@@ -31,6 +31,8 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "DATA_DIR", tmp_path)
     monkeypatch.setattr(module, "TRANSCRIPT_DIR", tmp_path / "transcripts")
     monkeypatch.setattr(module, "LAUNCHER_DIR", tmp_path / "launchers")
+    monkeypatch.setattr(module, "SWEEP_STAMP", tmp_path / "last_sweep")        # never touch the real ~/.yt-claude-summary
+    monkeypatch.setattr(module, "WORKSPACE_REGISTRY", tmp_path / "workspaces.json")
     return module
 
 
@@ -620,3 +622,122 @@ def test_claude_app_link_caps_q_like_the_app_and_refuses_overlong_links(host):
     assert host.claude_app_link("") == "claude://claude.ai/new?surface=chat"
     with pytest.raises(ValueError, match="too long"):
         host.claude_app_link("\u00e9" * 6000)
+
+
+
+###############################################################################
+# IDE route: Claude Code extension in VS Code and its forks
+###############################################################################
+
+
+def make_home(tmp_path: Path, *folders: str) -> Path:
+    home = tmp_path / "home"
+    home.mkdir()
+    for folder in folders:
+        (home / folder / "extensions" / "anthropic.claude-code-2.1.0-darwin-arm64").mkdir(parents=True)
+    return home
+
+
+def test_ide_editors_finds_the_claude_code_extension_in_each_editor(host, tmp_path):
+    home = make_home(tmp_path, ".cursor", ".vscode-oss")
+    assert host.ide_editors(home) == [{"name": "Cursor", "scheme": "cursor"}, {"name": "VSCodium", "scheme": "vscodium"}]
+
+
+def test_ide_editors_follow_the_preference_order(host, tmp_path):
+    home = make_home(tmp_path, ".vscode-oss", ".vscode-insiders", ".windsurf", ".cursor", ".vscode")
+    assert [e["scheme"] for e in host.ide_editors(home)] == ["vscode", "cursor", "windsurf", "vscode-insiders", "vscodium"]
+
+
+def test_ide_editors_skip_editors_without_the_extension(host, tmp_path):
+    home = make_home(tmp_path, ".cursor")
+    (home / ".vscode" / "extensions" / "ms-python.python-2024.1.0").mkdir(parents=True)
+    (home / ".windsurf" / "extensions").mkdir(parents=True)                                # empty folder
+    (home / ".vscode-insiders" / "extensions").mkdir(parents=True)
+    (home / ".vscode-insiders" / "extensions" / "anthropic.claude-code-1.0.0").write_text("a file, not an install")
+    assert host.ide_editors(home) == [{"name": "Cursor", "scheme": "cursor"}]
+    assert host.ide_editors(tmp_path / "nobody") == []
+
+
+def test_detect_reports_ide_editors(host, tmp_path, monkeypatch):
+    home = make_home(tmp_path, ".vscode")
+    monkeypatch.setattr(host.Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(host, "find_executable", lambda *a: None)
+    monkeypatch.setattr(host, "claude_app_installed", lambda env: False)
+    found = host.detect({})
+    assert found["ide_editors"] == [{"name": "VS Code", "scheme": "vscode"}]
+    assert found["host_version"] == host.HOST_VERSION
+
+
+def test_host_version_is_1_2_0_or_later_for_the_ide_route(host):
+    assert tuple(int(n) for n in host.HOST_VERSION.split(".")) >= (1, 2, 0)
+
+
+def test_ide_link_encodes_the_prompt(host):
+    link = host.ide_link("vscode", "Summarize /Users/a b/x & y?.md \u00e9\nnext")
+    assert link == "vscode://anthropic.claude-code/open?prompt=Summarize%20%2FUsers%2Fa%20b%2Fx%20%26%20y%3F.md%20%C3%A9%0Anext"
+    assert host.ide_link("vscode-insiders", "hi").startswith("vscode-insiders://anthropic.claude-code/open?prompt=")
+    with pytest.raises(ValueError, match="too long"):
+        host.ide_link("cursor", "\u00e9" * 6000)
+
+
+EDITORS = [{"name": "Cursor", "scheme": "cursor"}, {"name": "VS Code", "scheme": "vscode"}]
+
+
+def test_open_ide_writes_the_transcript_and_opens_the_first_editor(host, tmp_path, monkeypatch, popen_log):
+    monkeypatch.setattr(host, "IS_WINDOWS", False)
+    monkeypatch.setattr(host, "IS_MAC", True)
+    reply = host.open_ide(JOB, NOW, {"PATH": "/usr/bin"}, EDITORS)
+    path = tmp_path / "transcripts" / "2026-11-23_132140_zjkBMFhNj_g.md"
+    assert path.read_text(encoding="utf-8") == DOC
+    assert reply["ok"] and reply["route"] == "ide" and reply["editor"] == "Cursor" and reply["transcript_path"] == str(path)
+    assert "Press Enter" in reply["message"]
+    url = popen_log[0]["argv"][1]
+    assert popen_log[0]["argv"][0] == "open"
+    assert url.startswith("cursor://anthropic.claude-code/open?prompt=")
+    prompt = host.urllib.parse.unquote(url.split("prompt=")[1])
+    assert prompt == host.cli_prompt(str(path), 5, check_safe=False)
+    assert str(path) in prompt and "exactly 5 bullet points" in prompt
+
+
+def test_open_ide_custom_prompt_and_unsafe_absolute_path(host, tmp_path, monkeypatch, popen_log):
+    monkeypatch.setattr(host, "IS_WINDOWS", False)
+    monkeypatch.setattr(host, "IS_MAC", True)
+    spaced = tmp_path / "Jane Doe's files"
+    monkeypatch.setattr(host, "DATA_DIR", spaced)
+    monkeypatch.setattr(host, "TRANSCRIPT_DIR", spaced / "transcripts")
+    reply = host.open_ide({**JOB, "bullets": "custom"}, NOW, {"PATH": "/usr/bin"}, EDITORS)
+    prompt = host.urllib.parse.unquote(popen_log[0]["argv"][1].split("prompt=")[1])
+    assert reply["ok"] and "Jane Doe's files" in prompt and "bullet" not in prompt
+
+
+def test_open_ide_on_windows_uses_startfile(host, monkeypatch, popen_log):
+    monkeypatch.setattr(host, "IS_WINDOWS", True)
+    monkeypatch.setattr(host, "IS_MAC", False)
+    opened = []
+    monkeypatch.setattr(host.os, "startfile", opened.append, raising=False)
+    assert host.open_ide(JOB, NOW, {"PATH": ""}, EDITORS[1:])["editor"] == "VS Code"
+    assert len(opened) == 1 and opened[0].startswith("vscode://anthropic.claude-code/open?prompt=") and popen_log == []
+
+
+def test_open_ide_on_linux_uses_xdg_open(host, monkeypatch, popen_log):
+    monkeypatch.setattr(host, "IS_WINDOWS", False)
+    monkeypatch.setattr(host, "IS_MAC", False)
+    monkeypatch.setattr(host.shutil, "which", lambda name, path=None: "/usr/bin/xdg-open" if name == "xdg-open" else None)
+    host.open_ide(JOB, NOW, {"PATH": "/usr/bin"}, EDITORS)
+    assert popen_log[0]["argv"][0] == "/usr/bin/xdg-open" and popen_log[0]["argv"][1].startswith("cursor://")
+
+
+def test_open_ide_without_an_editor_is_an_error_and_writes_nothing(host, tmp_path, monkeypatch, popen_log):
+    reply = host.open_ide(JOB, NOW, {"PATH": ""}, [])
+    assert reply["ok"] is False and reply["reason"] == "no-ide" and "Claude Code extension" in reply["message"]
+    assert popen_log == [] and not (tmp_path / "transcripts").exists()
+
+
+def test_handle_open_ide_routes_to_open_ide(host, tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "ide_editors", lambda home=None: EDITORS)
+    monkeypatch.setattr(host, "open_url", lambda url, env: seen.append(url))
+    seen = []
+    reply = host.handle({"type": "open-ide", **JOB}, {})
+    assert reply["ok"] and reply["route"] == "ide" and seen[0].startswith("cursor://anthropic.claude-code/open?prompt=")
+    bad = host.safe_handle({"type": "open-ide", **JOB, "video_id": "bad"}, {})
+    assert bad["ok"] is False

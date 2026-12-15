@@ -272,11 +272,11 @@ test('reloadIfCodeChanged never reloads on Linux, where the extension is loaded 
 
 // ---- route toggle, Claude app, custom prompt ----
 
-const APP_HOST = { ok: true, host_version: '1.1.0', claude_path: '/c', herdr_running: true, claude_app: true };
+const APP_HOST = { ok: true, host_version: '1.2.0', claude_path: '/c', herdr_running: true, claude_app: true, ide_editors: [{ name: 'VS Code', scheme: 'vscode' }] };
 
 test('availableRoutes and pickRoute honour a usable stored choice only', () => {
-  assert.deepEqual(bg.availableRoutes(APP_HOST), { browser: true, app: true, terminal: true, herdr: true });
-  assert.deepEqual(bg.availableRoutes(null), { browser: true, app: false, terminal: false, herdr: false });
+  assert.deepEqual(bg.availableRoutes(APP_HOST), { browser: true, app: true, terminal: true, herdr: true, ide: true });
+  assert.deepEqual(bg.availableRoutes(null), { browser: true, app: false, terminal: false, herdr: false, ide: false });
   const noHerdr = bg.availableRoutes({ ok: true, claude_path: '/c', herdr_running: false });
   assert.equal(bg.pickRoute(noHerdr, 'herdr', 'terminal'), 'terminal');
   assert.equal(bg.pickRoute(noHerdr, 'browser', 'terminal'), 'browser');
@@ -300,6 +300,15 @@ test('an old helper is flagged as out of date', async () => {
   const r = await send({ type: 'detect' });
   assert.equal(r.helperOutdated, true);
   assert.equal(r.available.app, false);
+  assert.equal(r.available.ide, false);
+});
+
+test('a 1.1.0 helper is outdated and cannot offer the IDE route', async () => {
+  chrome._native = () => ({ ok: true, host_version: '1.1.0', claude_path: '/c', herdr_running: false, claude_app: true });
+  const r = await send({ type: 'detect' });
+  assert.equal(r.helperOutdated, true);
+  assert.equal(r.available.ide, false);
+  assert.equal(r.available.app, true);
 });
 
 test('the Code choice sends route terminal even with Herdr running', async () => {
@@ -471,4 +480,79 @@ test('olderVersion compares dotted versions', () => {
   assert.equal(bg.olderVersion('1.1.0', '1.1.0'), false);
   assert.equal(bg.olderVersion('1.10.0', '1.9.0'), false);
   assert.equal(bg.olderVersion(undefined, '1.1.0'), true);
+});
+
+// ---- IDE route ----
+
+test('IDE is available only when the helper lists an editor with the Claude Code extension', async () => {
+  assert.equal(bg.availableRoutes({ ...APP_HOST, ide_editors: [] }).ide, false);
+  assert.equal(bg.availableRoutes({ ...APP_HOST, ide_editors: undefined }).ide, false);
+  assert.equal(bg.availableRoutes({ ok: true, claude_path: null, ide_editors: [{ name: 'Cursor', scheme: 'cursor' }] }).ide, true);
+  assert.equal(bg.availableRoutes(null).ide, false);
+  assert.ok(bg.ROUTES.includes('ide'));
+  chrome._native = () => ({ ...APP_HOST, ide_editors: [] });
+  const r = await send({ type: 'detect' });
+  assert.equal(r.available.ide, false);
+  assert.equal(r.helperOutdated, false);
+  assert.match(r.labels.ide, /Claude Code tab in your editor/);
+});
+
+test('the automatic route never becomes IDE', async () => {
+  chrome._native = () => APP_HOST;
+  assert.equal((await send({ type: 'detect' })).route, 'herdr');
+  chrome._native = () => ({ ...APP_HOST, claude_path: null });
+  assert.equal((await send({ type: 'detect' })).route, 'browser');
+  assert.equal(bg.pickRoute(bg.availableRoutes({ ...APP_HOST, ide_editors: [] }), 'ide', 'herdr'), 'herdr');
+});
+
+test('the IDE choice sends open-ide with the transcript document and tells the user to press Enter', async () => {
+  const seen = [];
+  chrome._native = (m) => { seen.push(m); return m.type === 'detect' ? APP_HOST : { ok: true, route: 'ide', editor: 'VS Code', message: 'm' }; };
+  const r = await send({ type: 'summarize', tabId: 1, bullets: 10, route: 'ide' });
+  assert.equal(r.ok, true);
+  assert.equal(r.route, 'ide');
+  const job = seen.find((m) => m.type === 'open-ide');
+  assert.equal(job.video_id, 'zjkBMFhNj_g');
+  assert.equal(job.bullets, 10);
+  assert.match(job.document, /exactly 10 bullet points/);
+  assert.ok(!seen.some((m) => m.type === 'summarize'));
+  assert.match(chrome._notifications.at(-1).message, /VS Code's Claude Code tab\. Press Enter in the editor/);
+  assert.equal(chrome._created.length, 0);
+});
+
+test('the IDE route carries the custom prompt', async () => {
+  const seen = [];
+  chrome._native = (m) => { seen.push(m); return m.type === 'detect' ? APP_HOST : { ok: true, route: 'ide', editor: 'Cursor' }; };
+  await send({ type: 'summarize', tabId: 1, bullets: 'custom', customPrompt: 'List every tool the speaker names.', route: 'ide' });
+  const job = seen.find((m) => m.type === 'open-ide');
+  assert.equal(job.bullets, 'custom');
+  assert.match(job.document, /## Task\n\nList every tool the speaker names\.\n/);
+  assert.match(chrome._notifications.at(-1).message, /^Custom-prompt summary/);
+});
+
+test('the IDE route falls back to claude.ai when the helper cannot open an editor', async () => {
+  chrome._native = (m) => (m.type === 'detect' ? APP_HOST : { ok: false, reason: 'no-ide', message: 'no editor' });
+  const r = await send({ type: 'summarize', tabId: 1, bullets: 5, route: 'ide' });
+  assert.equal(r.route, 'browser');
+  assert.match(r.fallbackReason, /^IDE failed: no editor/);
+  assert.equal(chrome._created.length, 1);
+});
+
+test('a stored IDE choice falls back to the automatic route when no editor is found', async () => {
+  const seen = [];
+  chrome._native = (m) => { seen.push(m); return m.type === 'detect' ? { ...APP_HOST, ide_editors: [] } : { ok: true, route: 'herdr', tab_label: 'T', workspace_label: 'W' }; };
+  await chrome.storage.local.set({ route: 'ide' });
+  const r = await send({ type: 'summarize', tabId: 1, bullets: 5 });
+  assert.equal(r.route, 'herdr');
+  assert.ok(!seen.some((m) => m.type === 'open-ide'));
+});
+
+test('the popup has an IDE choice, greyed out with a hover reason', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const html = await readFile(new URL('../extension/popup.html', import.meta.url), 'utf8');
+  const js = await readFile(new URL('../extension/popup.js', import.meta.url), 'utf8');
+  assert.match(html, /data-route="ide"[^>]*disabled>IDE</);
+  assert.match(js, /ide: 'Needs VS Code, Cursor, Windsurf, VS Code Insiders or VSCodium/);
+  const manifest = JSON.parse(await readFile(new URL('../extension/manifest.json', import.meta.url), 'utf8'));
+  assert.equal(manifest.version, '1.5.0');
 });
