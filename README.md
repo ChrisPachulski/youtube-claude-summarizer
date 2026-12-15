@@ -16,6 +16,8 @@ Works on Windows, macOS and Linux, in any Chromium browser (Chrome, Brave, Edge,
 
 ## Install
 
+Setting it up for someone else, or having Claude do it? Hand the agent [SETUP.md](SETUP.md): it covers every supported browser on macOS, Windows and Linux, and says which steps need a person.
+
 1. Install the helper (needs Python 3.9+; run it from a terminal where `claude` and `herdr` work):
    - macOS / Linux: `python3 install.py`
    - Windows: `py install.py`
