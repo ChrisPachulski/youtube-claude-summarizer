@@ -1,6 +1,6 @@
 # YouTube to Claude Summary
 
-A Chrome/Brave extension that summarizes the YouTube video you are watching in 5 or 10 bullet points, each with a fact-check verdict, or with a prompt you write. It reads the video's captions, then hands them to Claude where you choose in the popup's **Opens in** toggle:
+A Chrome/Brave extension that summarizes the YouTube video you are watching in 5 or 10 bullet points, each with a fact-check verdict, or with a prompt you write. It reads the video's captions, then hands them to Claude where you choose in the popup's **Opens in** dropdown:
 
 | Choice | Needs | Summary opens in |
 |---|---|---|
@@ -10,7 +10,7 @@ A Chrome/Brave extension that summarizes the YouTube video you are watching in 5
 | **IDE** | VS Code, Cursor, Windsurf, VS Code Insiders or VSCodium, with Anthropic's Claude Code extension | a new Claude Code tab in the focused editor window with the prompt filled in: press Enter |
 | **Web** | nothing | a new claude.ai conversation in the browser |
 
-Choices this machine cannot use are greyed out. Until you pick one, the extension uses the first of Herdr, Code, Web that works (never IDE). The choice is stored per browser profile on each machine. If the chosen route fails, the summary falls back to claude.ai.
+The dropdown lists Web (claude.ai), App (Claude desktop), Code (terminal), Herdr and IDE (VS Code, Cursor…). Web is the default until you pick another one. Choices this machine cannot use are disabled and marked "unavailable"; hover over one for the reason. If your stored choice stops working (for example Herdr is not running), the popup shows Web and says why. The choice is stored per browser profile on each machine, and the keyboard shortcut uses it. If the chosen route fails, the summary falls back to claude.ai.
 
 Works on Windows, macOS and Linux, in any Chromium browser (Chrome, Brave, Edge, Chromium, Vivaldi).
 
@@ -67,8 +67,8 @@ Skip step 1 on a machine without Claude Code: the extension then always uses cla
 
 ## Troubleshooting
 
-- **Popup says it opens in claude.ai although Claude Code is installed.** Hover over a greyed-out choice for the helper's error. Re-run `install.py`, then restart the browser.
-- **Popup says "Helper is out of date".** The extension updated but the helper copy in `~/.yt-claude-summary/host` did not: run `install.py` again. Until then App and IDE stay greyed out, Custom falls back to claude.ai, and Code still opens in Herdr when a Herdr server runs.
+- **Popup says it opens in claude.ai although Claude Code is installed.** Hover over a disabled dropdown choice for the helper's error. Re-run `install.py`, then restart the browser.
+- **Popup says "Helper is out of date".** The extension updated but the helper copy in `~/.yt-claude-summary/host` did not: run `install.py` again. Until then the dropdown shows Web; App and IDE are disabled.
 - **Check the helper by hand:** `~/.yt-claude-summary/host/yt_claude_host.sh --self-test` (Windows: `%USERPROFILE%\.yt-claude-summary\host\yt_claude_host.bat --self-test`) prints what it detects. Errors go to `~/.yt-claude-summary/host.log`.
 - **Changed the extension's files (or pulled an update)?** Nothing to do: within 5 minutes the extension reloads itself, once no summary is starting. On Linux, when it is loaded through `chromium-flags.conf`, restart Chromium instead.
 - **"No transcript found"** means the video has no captions and no transcript panel. Nothing to summarize from.

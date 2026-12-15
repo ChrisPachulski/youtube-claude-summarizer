@@ -112,13 +112,6 @@ test('isVideoUrl accepts watch, shorts and live pages only', () => {
   assert.ok(!bg.isVideoUrl('https://claude.ai/new'));
 });
 
-test('routeFromDetection picks herdr, terminal or browser', () => {
-  assert.equal(bg.routeFromDetection({ ok: true, claude_path: '/c', herdr_running: true }), 'herdr');
-  assert.equal(bg.routeFromDetection({ ok: true, claude_path: '/c', herdr_running: false }), 'terminal');
-  assert.equal(bg.routeFromDetection({ ok: true, claude_path: null, herdr_running: true }), 'browser');
-  assert.equal(bg.routeFromDetection(undefined), 'browser');
-});
-
 test('detect falls back to claude.ai when the native host is missing', async () => {
   const r = await send({ type: 'detect' });
   assert.equal(r.route, 'browser');
@@ -126,7 +119,8 @@ test('detect falls back to claude.ai when the native host is missing', async () 
   assert.match(r.error, /not found/);
 });
 
-test('summarize goes to the native host when Claude Code is installed', async () => {
+test('summarize goes to the native host when the stored choice is Herdr', async () => {
+  await chrome.storage.local.set({ route: 'herdr' });
   const seen = [];
   chrome._native = (m) => { seen.push(m); return m.type === 'detect' ? { ok: true, claude_path: '/c', herdr_running: true } : { ok: true, route: 'herdr', workspace_label: 'YT: x', message: 'm' }; };
   const r = await send({ type: 'summarize', tabId: 1, bullets: 10 });
@@ -270,7 +264,7 @@ test('reloadIfCodeChanged never reloads on Linux, where the extension is loaded 
   assert.equal(chrome._reloads, 0);
 });
 
-// ---- route toggle, Claude app, custom prompt ----
+// ---- route dropdown, Claude app, custom prompt ----
 
 const APP_HOST = { ok: true, host_version: '1.2.0', claude_path: '/c', herdr_running: true, claude_app: true, ide_editors: [{ name: 'VS Code', scheme: 'vscode' }] };
 
@@ -278,17 +272,17 @@ test('availableRoutes and pickRoute honour a usable stored choice only', () => {
   assert.deepEqual(bg.availableRoutes(APP_HOST), { browser: true, app: true, terminal: true, herdr: true, ide: true });
   assert.deepEqual(bg.availableRoutes(null), { browser: true, app: false, terminal: false, herdr: false, ide: false });
   const noHerdr = bg.availableRoutes({ ok: true, claude_path: '/c', herdr_running: false });
-  assert.equal(bg.pickRoute(noHerdr, 'herdr', 'terminal'), 'terminal');
-  assert.equal(bg.pickRoute(noHerdr, 'browser', 'terminal'), 'browser');
-  assert.equal(bg.pickRoute(noHerdr, 'nonsense', 'terminal'), 'terminal');
-  assert.equal(bg.pickRoute(noHerdr, null, 'terminal'), 'terminal');
+  assert.equal(bg.pickRoute(noHerdr, 'terminal'), 'terminal');
+  assert.equal(bg.pickRoute(noHerdr, 'herdr'), 'browser');
+  assert.equal(bg.pickRoute(noHerdr, 'nonsense'), 'browser');
+  assert.equal(bg.pickRoute(noHerdr, null), 'browser');
 });
 
 test('detect reports the available routes, the stored choice and the chosen route', async () => {
   chrome._native = () => APP_HOST;
   await chrome.storage.local.set({ route: 'app' });
   const r = await send({ type: 'detect' });
-  assert.equal(r.route, 'herdr');
+  assert.equal(r.route, 'browser');
   assert.equal(r.chosen, 'app');
   assert.equal(r.available.app, true);
   assert.match(r.labels.herdr, /tab of the Herdr workspace "YouTube summaries"/);
@@ -497,12 +491,12 @@ test('IDE is available only when the helper lists an editor with the Claude Code
   assert.match(r.labels.ide, /Claude Code tab in your editor/);
 });
 
-test('the automatic route never becomes IDE', async () => {
+test('the default route is Web whatever the machine can do', async () => {
   chrome._native = () => APP_HOST;
-  assert.equal((await send({ type: 'detect' })).route, 'herdr');
-  chrome._native = () => ({ ...APP_HOST, claude_path: null });
-  assert.equal((await send({ type: 'detect' })).route, 'browser');
-  assert.equal(bg.pickRoute(bg.availableRoutes({ ...APP_HOST, ide_editors: [] }), 'ide', 'herdr'), 'herdr');
+  const r = await send({ type: 'detect' });
+  assert.equal(r.route, 'browser');
+  assert.equal(r.chosen, 'browser');
+  assert.equal(r.preference, null);
 });
 
 test('the IDE choice sends open-ide with the transcript document and tells the user to press Enter', async () => {
@@ -538,21 +532,131 @@ test('the IDE route falls back to claude.ai when the helper cannot open an edito
   assert.equal(chrome._created.length, 1);
 });
 
-test('a stored IDE choice falls back to the automatic route when no editor is found', async () => {
+test('a stored IDE choice falls back to Web when no editor is found', async () => {
   const seen = [];
   chrome._native = (m) => { seen.push(m); return m.type === 'detect' ? { ...APP_HOST, ide_editors: [] } : { ok: true, route: 'herdr', tab_label: 'T', workspace_label: 'W' }; };
   await chrome.storage.local.set({ route: 'ide' });
   const r = await send({ type: 'summarize', tabId: 1, bullets: 5 });
-  assert.equal(r.route, 'herdr');
+  assert.equal(r.route, 'browser');
   assert.ok(!seen.some((m) => m.type === 'open-ide'));
 });
 
-test('the popup has an IDE choice, greyed out with a hover reason', async () => {
+// ---- popup dropdown ----
+
+// Runs the real popup.js against a small DOM stand-in built from the real popup.html options.
+async function openPopup() {
   const { readFile } = await import('node:fs/promises');
   const html = await readFile(new URL('../extension/popup.html', import.meta.url), 'utf8');
-  const js = await readFile(new URL('../extension/popup.js', import.meta.url), 'utf8');
-  assert.match(html, /data-route="ide"[^>]*disabled>IDE</);
-  assert.match(js, /ide: 'Needs VS Code, Cursor, Windsurf, VS Code Insiders or VSCodium/);
+  const options = [...html.matchAll(/<option value="(\w+)"([^>]*)>([^<]*)<\/option>/g)].map(([, value, attrs, text]) => (
+    { value, textContent: text, disabled: /\bdisabled\b/.test(attrs), title: '', dataset: {} }
+  ));
+  const generic = () => ({ textContent: '', className: '', hidden: false, disabled: false, dataset: {}, classList: { toggle() {} }, setAttribute() {}, listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; }, focus() {} });
+  const select = { ...generic(), options, value: 'browser', get selectedOptions() { return options.filter((o) => o.value === select.value); } };
+  const elements = { 'route-select': select };
+  globalThis.document = { getElementById: (id) => (elements[id] ||= generic()), querySelectorAll: () => [] };
+  const savedListener = chrome._listeners.message;
+  const savedSend = chrome.runtime.sendMessage;
+  chrome.runtime.sendMessage = (m) => (m?.type === 'detect' ? new Promise((resolve) => savedListener(m, {}, resolve)) : savedSend(m));
+  chrome.commands.getAll = async () => [];
+  await import('../extension/popup.js?' + Math.random());
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  chrome._listeners.message = savedListener;
+  chrome.runtime.sendMessage = savedSend;
+  return {
+    select,
+    options,
+    detail: elements.route,
+    pick: async (value) => { select.value = value; await select.listeners.change(); },
+  };
+}
+
+const labelsOf = (popup) => popup.options.map((o) => o.textContent);
+
+test('the Opens in dropdown lists Web, App, Code, Herdr, IDE in that order, labelled', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const html = await readFile(new URL('../extension/popup.html', import.meta.url), 'utf8');
+  assert.match(html, /<label [^>]*for="route-select"[^>]*>Opens in<\/label>\s*<select id="route-select"/);
+  assert.doesNotMatch(html, /data-route=/);
+  chrome._native = () => APP_HOST;
+  const popup = await openPopup();
+  assert.deepEqual(popup.options.map((o) => o.value), ['browser', 'app', 'terminal', 'herdr', 'ide']);
+  assert.deepEqual(labelsOf(popup), ['Web (claude.ai)', 'App (Claude desktop)', 'Code (terminal)', 'Herdr', 'IDE (VS Code, Cursor…)']);
+  assert.ok(popup.options.every((o) => !o.disabled && o.title === ''));
+});
+
+test('an unusable choice is disabled, marked unavailable, and carries its reason in the option title', async () => {
+  chrome._native = () => ({ ok: true, host_version: '1.2.0', claude_path: '/c', herdr_running: false, claude_app: false, ide_editors: [] });
+  const popup = await openPopup();
+  const byValue = Object.fromEntries(popup.options.map((o) => [o.value, o]));
+  assert.equal(byValue.browser.disabled, false);
+  assert.equal(byValue.terminal.disabled, false);
+  assert.equal(byValue.app.disabled, true);
+  assert.equal(byValue.app.textContent, 'App (Claude desktop) — unavailable');
+  assert.equal(byValue.app.title, 'Claude desktop app not found by the helper.');
+  assert.equal(byValue.herdr.textContent, 'Herdr — unavailable');
+  assert.equal(byValue.herdr.title, 'Needs Claude Code and a running Herdr server.');
+  assert.match(byValue.ide.title, /^Needs VS Code, Cursor/);
+});
+
+test('with the helper missing or outdated, the other choices say why', async () => {
+  let popup = await openPopup();
+  assert.match(popup.options.find((o) => o.value === 'terminal').title, /^Native helper not reachable: .*Run install\.py\.$/);
+  assert.equal(popup.select.value, 'browser');
+  chrome._native = () => ({ ok: true, host_version: '1.0.0', claude_path: '/c', herdr_running: true });
+  popup = await openPopup();
+  assert.equal(popup.options.find((o) => o.value === 'app').title, 'Helper is out of date: run install.py again.');
+});
+
+test('with nothing stored the popup shows Web even when Herdr and Code work, and Summarize and the shortcut use Web', async () => {
+  const seen = [];
+  chrome._native = (m) => { seen.push(m); return APP_HOST; };
+  const popup = await openPopup();
+  assert.equal(popup.select.value, 'browser');
+  assert.equal(chrome._local.has('route'), false);
+  const r = await send({ type: 'summarize', tabId: 1, bullets: 5 });
+  assert.equal(r.route, 'browser');
+  await chrome._listeners.command('summarize-video');
+  assert.equal(chrome._created.length, 2);
+  assert.ok(!seen.some((m) => m.type === 'summarize' || m.type === 'open-ide' || m.type === 'open-app'));
+});
+
+test('changing the dropdown stores the choice, a reopened popup shows it, and the shortcut uses it', async () => {
+  const seen = [];
+  chrome._native = (m) => { seen.push(m); return m.type === 'detect' ? APP_HOST : { ok: true, route: 'terminal', terminal: 'Terminal' }; };
+  let popup = await openPopup();
+  await popup.pick('terminal');
+  assert.equal(chrome._local.get('route'), 'terminal');
+  popup = await openPopup();
+  assert.equal(popup.select.value, 'terminal');
+  assert.equal(popup.detail.textContent, 'Claude Code in a new terminal window');
+  await chrome._listeners.command('summarize-video');
+  assert.equal(seen.find((m) => m.type === 'summarize').route, 'terminal');
+  await popup.pick('browser');
+  assert.equal(chrome._local.get('route'), 'browser');
+});
+
+test('picking a disabled option stores nothing', async () => {
+  chrome._native = () => ({ ok: true, host_version: '1.2.0', claude_path: '/c', herdr_running: false });
+  const popup = await openPopup();
+  await popup.pick('herdr');
+  assert.equal(chrome._local.has('route'), false);
+  assert.equal(popup.select.value, 'browser');
+});
+
+test('a stored choice this machine cannot use falls back to Web and the detail line says why', async () => {
+  chrome._native = () => ({ ...APP_HOST, ide_editors: [] });
+  await chrome.storage.local.set({ route: 'ide' });
+  const popup = await openPopup();
+  assert.equal(popup.select.value, 'browser');
+  assert.match(popup.detail.textContent, /^IDE \(VS Code, Cursor…\) is unavailable: Needs VS Code, Cursor.* Using Web\.$/);
+  const r = await send({ type: 'summarize', tabId: 1, bullets: 5 });
+  assert.equal(r.route, 'browser');
+  assert.equal(r.fallbackReason, undefined);
+  assert.equal(bg.pickRoute({ browser: true, herdr: false }, 'herdr'), 'browser');
+});
+
+test('the manifest version is 1.5.1', async () => {
+  const { readFile } = await import('node:fs/promises');
   const manifest = JSON.parse(await readFile(new URL('../extension/manifest.json', import.meta.url), 'utf8'));
-  assert.equal(manifest.version, '1.5.0');
+  assert.equal(manifest.version, '1.5.1');
 });
