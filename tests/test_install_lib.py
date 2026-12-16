@@ -67,6 +67,24 @@ def test_mac_browser_dirs_only_include_installed_browsers(lib, tmp_path):
     assert dirs == [support / "BraveSoftware" / "Brave-Browser" / "NativeMessagingHosts", Path("/extra/profile/NativeMessagingHosts")]
 
 
+def test_browser_dirs_are_remembered_and_merged(lib, tmp_path):
+    kept, gone = tmp_path / "kept", tmp_path / "gone"
+    kept.mkdir()
+    record = lib.HOST_DIR / "browser_dirs.json"
+    lib.remember_dirs(record, [str(kept), str(gone)])
+    saved = lib.remembered_dirs(record)
+    assert saved == [str(kept)]
+    assert lib.merge_dirs(saved, [str(kept), str(tmp_path / "new")]) == [str(kept), str(tmp_path / "new")]
+
+
+def test_remembered_dirs_tolerates_missing_or_bad_record(lib, tmp_path):
+    assert lib.remembered_dirs(tmp_path / "absent.json") == []
+    (tmp_path / "bad.json").write_text("{not json")
+    assert lib.remembered_dirs(tmp_path / "bad.json") == []
+    (tmp_path / "dict.json").write_text('{"a": 1}')
+    assert lib.remembered_dirs(tmp_path / "dict.json") == []
+
+
 def test_install_host_files_writes_host_config_wrapper_and_manifest(lib):
     manifest_path = lib.install_host_files({"claude_path": "/c", "herdr_path": None, "python": sys.executable})
     host_dir = lib.HOST_DIR

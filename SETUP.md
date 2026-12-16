@@ -45,7 +45,7 @@ Run it from a terminal where `claude` (and `herdr`, if used) already work: `inst
 - **Linux**: the same, under `~/.config` (or `$XDG_CONFIG_HOME`) (Chrome, Chrome Beta, Chrome unstable, Chromium, Brave, Brave Beta, Edge, Vivaldi).
 - **Windows**: `HKEY_CURRENT_USER` registry keys for Chrome, Chromium, Brave, Edge and Vivaldi.
 
-**Other Chromium browsers (macOS and Linux only):** add `--browser-dir "<the browser's user-data folder>"` (repeatable). `install.py` puts the helper's manifest in a `NativeMessagingHosts` folder inside it. Whether a given browser reads it from there is untested. On Windows the option is accepted but ignored, so only the five browsers above get the helper. Any other browser still works with the **Web** choice.
+**Other Chromium browsers (macOS and Linux only):** add `--browser-dir "<the browser's user-data folder>"` (repeatable; remembered, so later runs and `--uninstall` include it). `install.py` puts the helper's manifest in a `NativeMessagingHosts` folder inside it. Whether a given browser reads it from there is untested. On Windows the option is accepted but ignored, so only the five browsers above get the helper. Any other browser still works with the **Web** choice.
 
 **Read the output.** It lists every place it registered. If it says `WARNING: no Chromium browser folders found`, the browser has never been opened, or it keeps its data somewhere else. Open the browser once, then run `install.py` again (or pass `--browser-dir`).
 
@@ -91,4 +91,4 @@ The extension's ID is always `iieedpeopdmggmgeobnfgdifnednfhaa` (pinned by the `
 
 ## 8. Removing it (you, then the person)
 
-`python3 install.py --uninstall` (Windows: `py install.py --uninstall`; add the same `--browser-dir` options used at install, because they are not remembered), then the person removes the extension on the extensions page. Transcripts stay in `~/.yt-claude-summary/transcripts` until that folder is deleted; while the helper is installed and in use, it deletes any older than 14 days.
+`python3 install.py --uninstall` (Windows: `py install.py --uninstall`). It also clears the `--browser-dir` folders that earlier installs recorded; a folder given to an older `install.py`, from before it kept that record, has to be passed again. Then the person removes the extension on the extensions page. Transcripts stay in `~/.yt-claude-summary/transcripts` until that folder is deleted; while the helper is installed and in use, it deletes any older than 14 days.

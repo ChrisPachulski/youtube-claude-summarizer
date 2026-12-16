@@ -18,6 +18,7 @@ REPO_DIR = Path(__file__).resolve().parent
 HOST_FILES = [REPO_DIR / "native_host" / "yt_claude_host.py", REPO_DIR / "native_host" / "host_lib.py"]
 DATA_DIR = Path(os.environ.get("YT_CLAUDE_HOME") or Path.home() / ".yt-claude-summary")
 HOST_DIR = DATA_DIR / "host"
+BROWSER_DIRS_FILE = HOST_DIR / "browser_dirs.json"  # --browser-dir folders from earlier installs; removed with HOST_DIR
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 
@@ -38,6 +39,25 @@ def browser_manifest_dirs(home: Path, platform: str, extra: list[str]) -> list[P
         base, names = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config"), LINUX_BROWSER_DIRS
     present = [base / name for name in names if (base / name).is_dir()]
     return [d / "NativeMessagingHosts" for d in present] + [Path(e) / "NativeMessagingHosts" for e in extra]
+
+
+def remembered_dirs(record: Path) -> list[str]:
+    """Extra browser folders an earlier install recorded, keeping only those that still exist."""
+    try:
+        saved = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [d for d in saved if isinstance(d, str) and Path(d).is_dir()] if isinstance(saved, list) else []
+
+
+def merge_dirs(saved: list[str], given: list[str]) -> list[str]:
+    """Recorded folders plus the ones given now, as absolute paths, each once."""
+    return list(dict.fromkeys(saved + [str(Path(d).expanduser().resolve()) for d in given]))
+
+
+def remember_dirs(record: Path, dirs: list[str]) -> None:
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps(dirs, indent=2), encoding="utf-8")
 
 
 def wrapper_text(python: str, host_script: Path, windows: bool) -> str:
