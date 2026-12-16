@@ -770,3 +770,21 @@ test('the Model dropdown lists Claude first, and switching it relabels and re-ch
   const reopened = await openPopup();
   assert.equal(reopened.model.value, 'gemini');
 });
+
+test('a code file that has gone missing does not stop the self-reload check', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => { if (url.endsWith('content/chat.js')) throw new TypeError('Failed to fetch'); return realFetch(url); };
+  try {
+    assert.match(await bg.codeFingerprint(), /^[0-9a-f]{64}$/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('the stub content/claude.js stays, so 1.5.x copies can fingerprint their files and reload into this version', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const stub = await readFile(new URL('../extension/content/claude.js', import.meta.url), 'utf8');
+  assert.match(stub, /Not loaded by the manifest/);
+  const manifest = JSON.parse(await readFile(new URL('../extension/manifest.json', import.meta.url), 'utf8'));
+  assert.ok(!manifest.content_scripts.some((c) => c.js.includes('content/claude.js')));
+});
