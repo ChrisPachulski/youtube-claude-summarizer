@@ -5,8 +5,8 @@ export const PROVIDERS = ['claude', 'gemini', 'codex'];
 export const DEFAULT_PROVIDER = 'claude';
 // Fixed routes; each editor adds its own "ide:<id>" route. "ide" alone means the first usable editor
 // (the stored value from before 1.7.0).
-export const ROUTES = ['browser', 'app', 'terminal', 'herdr', 'ide'];
-const BASE_ROUTES = ['browser', 'app', 'terminal', 'herdr'];
+export const ROUTES = ['browser', 'app', 'terminal', 'herdr', 'rex', 'ide'];
+const BASE_ROUTES = ['browser', 'app', 'terminal', 'herdr', 'rex'];
 const EDITOR_PREFIX = 'ide:';
 export const PROVIDER_NAMES = { claude: 'Claude', gemini: 'Gemini', codex: 'Codex' };
 
@@ -23,9 +23,9 @@ export const APP_NAMES = { claude: 'Claude app', codex: 'Codex app' };
 
 // Names in the popup's "Opens in" dropdown.
 export const OPTION_NAMES = {
-  claude: { browser: 'Web (claude.ai)', app: 'App (Claude desktop)', terminal: 'Code (terminal)', herdr: 'Herdr', ide: 'IDE' },
-  gemini: { browser: 'Web (gemini.google.com)', app: 'App', terminal: 'CLI (terminal)', herdr: 'Herdr', ide: 'IDE' },
-  codex: { browser: 'Web (chatgpt.com)', app: 'App (Codex desktop)', terminal: 'CLI (terminal)', herdr: 'Herdr', ide: 'IDE' },
+  claude: { browser: 'Web (claude.ai)', app: 'App (Claude desktop)', terminal: 'Code (terminal)', herdr: 'Herdr', rex: 'Rex', ide: 'IDE' },
+  gemini: { browser: 'Web (gemini.google.com)', app: 'App', terminal: 'CLI (terminal)', herdr: 'Herdr', rex: 'Rex', ide: 'IDE' },
+  codex: { browser: 'Web (chatgpt.com)', app: 'App (Codex desktop)', terminal: 'CLI (terminal)', herdr: 'Herdr', rex: 'Rex', ide: 'IDE' },
 };
 
 // Why a route is greyed out, when the helper answered.
@@ -34,18 +34,21 @@ export const UNAVAILABLE = {
     app: 'Claude desktop app not found by the helper.',
     terminal: 'Claude Code not found by the helper.',
     herdr: 'Needs Claude Code and a running Herdr server.',
+    rex: 'Needs Claude Code and a running Rex server.',
     ide: "Needs VS Code, Cursor, Windsurf or another VS Code-based editor with Anthropic's Claude Code extension, or T3 Code.",
   },
   gemini: {
     app: 'Gemini has no desktop app the helper can open with a prompt.',
     terminal: 'Neither the Antigravity CLI (agy) nor the Gemini CLI was found by the helper.',
     herdr: 'Needs the Antigravity or Gemini CLI and a running Herdr server.',
+    rex: 'Needs the Antigravity or Gemini CLI and a running Rex server.',
     ide: 'No editor link fills in a Gemini prompt.',
   },
   codex: {
     app: 'Codex desktop app (ChatGPT) not found by the helper.',
     terminal: 'Codex CLI not found by the helper.',
     herdr: 'Needs the Codex CLI and a running Herdr server.',
+    rex: 'Needs the Codex CLI and a running Rex server.',
     ide: "Needs a VS Code-based editor with OpenAI's Codex extension, or T3 Code.",
   },
 };
@@ -90,6 +93,7 @@ export function availableRoutes(found, provider = DEFAULT_PROVIDER) {
     app: ok && ((provider === 'claude' && Boolean(found.claude_app)) || (provider === 'codex' && Boolean(found.codex_app))),
     terminal: cli,
     herdr: cli && Boolean(found.herdr_running),
+    rex: cli && Boolean(found.rex_running),
     ide: Object.values(editors).some(Boolean),
     ...editors,
   };
@@ -101,7 +105,7 @@ export function pickRoute(available, preference) {
   return (ROUTES.includes(preference) || isEditorRoute(preference)) && available[preference] ? preference : 'browser';
 }
 
-// The "Opens in" list: editors ready for this model first, then Web, App, Code, Herdr, then the
+// The "Opens in" list: editors ready for this model first, then Web, App, Code, Herdr, Rex, then the
 // editors that are installed but lack what this model needs.
 export function routeOrder(found, provider) {
   const editors = editorsFor(found, provider);
@@ -132,6 +136,7 @@ export function routeLabels(provider, found) {
   const editors = Object.fromEntries(editorsFor(found, provider).map((e) => [editorRoute(e), editorLabel(e, provider)]));
   return {
     herdr: `${cli} in a new tab of the Herdr workspace "YouTube summaries"`,
+    rex: `${cli} in a new window of the Rex session "YouTube summaries"`,
     terminal: `${cli} in a new terminal window`,
     app: provider === 'codex' ? 'a new thread in the Codex app, prompt filled in' : 'a new chat in the Claude app',
     ide: 'a new Claude Code tab in your editor, prompt filled in',
@@ -146,5 +151,5 @@ export function routeName(provider, route, found) {
   if (route === 'app') return APP_NAMES[provider] || 'App';
   const editor = editorsOf(found).find((e) => editorRoute(e) === route);
   if (editor) return editor.name;
-  return { herdr: 'Herdr', ide: 'IDE' }[route] || route;
+  return { herdr: 'Herdr', rex: 'Rex', ide: 'IDE' }[route] || route;
 }

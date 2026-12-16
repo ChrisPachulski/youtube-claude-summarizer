@@ -24,8 +24,8 @@ HOST_DIR = DATA_DIR / "host"
 BROWSER_DIRS_FILE = HOST_DIR / "browser_dirs.json"  # --browser-dir folders from earlier installs; removed with HOST_DIR
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
-SETUP_JOB = "com.ytclaude.browser-setup"                   # tools/finish_browser_setup_macos.sh --install
-CLI_NAMES = ("claude", "herdr", "codex", "agy", "gemini")  # recorded in config.json as <name>_path
+SETUP_JOB = "com.ytclaude.browser-setup"                          # tools/finish_browser_setup_macos.sh --install
+CLI_NAMES = ("claude", "herdr", "rex", "codex", "agy", "gemini")  # recorded in config.json as <name>_path
 
 MAC_BROWSER_DIRS = ["Google/Chrome", "Google/Chrome Beta", "Google/Chrome Canary", "Chromium", "BraveSoftware/Brave-Browser", "BraveSoftware/Brave-Browser-Beta", "Microsoft Edge", "Vivaldi", "Arc/User Data"]
 LINUX_BROWSER_DIRS = ["google-chrome", "google-chrome-beta", "google-chrome-unstable", "chromium", "BraveSoftware/Brave-Browser", "BraveSoftware/Brave-Browser-Beta", "microsoft-edge", "vivaldi"]
@@ -173,6 +173,7 @@ def report(tools: dict, registered: list[str]) -> None:
     print(f"Host installed in {HOST_DIR}")
     print(f"  claude: {tools['claude_path'] or 'NOT FOUND (Code and Herdr are unavailable; Web, App and IDE still work)'}")
     print(f"  herdr:  {tools['herdr_path'] or 'not found (the CLIs open in a new terminal window)'}")
+    print(f"  rex:    {tools.get('rex_path') or 'not found (the Rex choice needs it)'}")
     print(f"  codex:  {tools.get('codex_path') or 'not found (Codex: Web and the Codex app still work)'}")
     print(f"  agy:    {tools.get('agy_path') or tools.get('gemini_path') or 'not found, nor gemini (Gemini: Web still works)'}")
     print("Registered for:")

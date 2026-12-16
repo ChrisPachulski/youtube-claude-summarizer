@@ -21,8 +21,14 @@ jobs:
         with:
           node-version: '22'
       - run: python -m pip install pytest
-      - name: Python tests (on Windows also the install, register, launch, uninstall smoke test)
+      - name: Install Rex (Linux), for the Rex smoke test
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh -s -- --user
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Python tests (on Windows also the install-to-launch smoke test, on Linux the Rex one)
         run: python -m pytest -q tests
         env:
           YT_SUMMARY_WINDOWS_SMOKE: '1'
+          YT_SUMMARY_REX_SMOKE: '1'
       - run: node --test tests/extension.test.mjs

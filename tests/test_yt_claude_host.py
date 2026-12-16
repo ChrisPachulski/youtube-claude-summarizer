@@ -937,3 +937,64 @@ def test_clipboard_command_per_os(host, monkeypatch, mac, windows, tools, expect
     monkeypatch.setattr(host, "IS_WINDOWS", windows)
     monkeypatch.setattr(host.shutil, "which", lambda name, path=None: tools.get(name))
     assert host.clipboard_command({"PATH": "/usr/bin"}) == expected
+
+
+###############################################################################
+# Rex route
+###############################################################################
+
+
+def rex_stub(sessions: list[dict], calls: list[list[str]]):
+    def run(argv, **_kw):
+        calls.append(argv[1:])
+        if argv[1:3] == ["ls", "--json"]:
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"sessions": sessions}), "")
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"window_id": "window:1", "block_ids": ["block:1"]}), "")
+
+    return run
+
+
+def test_launch_rex_makes_the_summaries_session_on_first_use(host, tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(host, "IS_MAC", False)
+    monkeypatch.setattr(host.subprocess, "run", rex_stub([], calls))
+    result = host.launch_rex({**found(tmp_path), "rex_path": "/bin/rex"}, JOB, "Summarize it", NOW, AGY)
+    new = calls[1]
+    assert new[:2] == ["new", "YouTube summaries"] and new[new.index("--window") + 1] == "YT: Intro to LLMs"
+    assert new[new.index("--") + 1 :] == ["/bin/agy", "-i", "Summarize it"] and new[new.index("--cwd") + 1] == str(tmp_path)
+    assert result["route"] == "rex" and result["message"] == "Antigravity CLI is summarizing in a new Rex window."
+
+
+def test_launch_rex_adds_a_window_to_the_existing_session(host, tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(host, "IS_MAC", False)
+    monkeypatch.setattr(host.subprocess, "run", rex_stub([{"session_id": "session:9", "label": "YouTube summaries"}], calls))
+    host.launch_rex({**found(tmp_path), "rex_path": "/bin/rex"}, JOB, "Summarize it", NOW)
+    run = calls[1]
+    assert run[:3] == ["run", "-s", "session:9"] and run[run.index("--label") + 1] == "YT: Intro to LLMs"
+    assert run[-2:] == ["/bin/claude", "Summarize it"]
+
+
+def test_launch_rex_reports_a_failed_rex_command(host, tmp_path, monkeypatch):
+    monkeypatch.setattr(host.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 4, "", "Error: server unreachable"))
+    with pytest.raises(RuntimeError, match="rex ls failed \\(exit 4\\): Error: server unreachable"):
+        host.launch_rex({**found(tmp_path), "rex_path": "/bin/rex"}, JOB, "Summarize it", NOW)
+
+
+def test_rex_server_check_never_starts_a_server(host, monkeypatch):
+    seen = []
+    monkeypatch.setattr(host.subprocess, "run", lambda argv, **kw: seen.append(argv) or subprocess.CompletedProcess(argv, 0, "endpoint: unix:///run/rex.sock\n", ""))
+    assert host.rex_server_running("/bin/rex", {}) is True
+    assert seen[0] == ["/bin/rex", "--autostart=false", "server", "status"]
+    monkeypatch.setattr(host.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 4, "", "unreachable"))
+    assert host.rex_server_running("/bin/rex", {}) is False
+
+
+def test_summarize_route_rex_needs_a_running_rex_server(host, tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "detect", lambda _c: {**found(tmp_path), "rex_path": "/bin/rex", "rex_running": False})
+    reply = host.summarize({"type": "summarize", "route": "rex", **JOB}, {}, NOW)
+    assert reply["ok"] is False and reply["reason"] == "no-rex"
+    monkeypatch.setattr(host, "detect", lambda _c: {**found(tmp_path), "rex_path": "/bin/rex", "rex_running": True})
+    monkeypatch.setattr(host, "launch_rex", lambda f, job, prompt, now, cli=None: {"route": "rex"})
+    monkeypatch.setattr(host, "launch_herdr", lambda *a: pytest.fail("Herdr must not be used"))
+    assert host.summarize({"type": "summarize", "route": "rex", **JOB}, {}, NOW)["route"] == "rex"

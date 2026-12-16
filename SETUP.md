@@ -13,10 +13,11 @@ This guide is for an AI agent such as Claude Code that is installing this extens
 | App (Claude desktop) | the Claude desktop app |
 | Code (terminal) | the Claude Code CLI (`claude`) |
 | Herdr | the Claude Code CLI and a running Herdr server |
+| Rex | the Claude Code CLI and a running Rex server (https://www.superlogical.com/rex; on macOS the Rex app runs it, on Linux and Windows `rex server install`) |
 | an editor by name (VS Code, Cursor, Windsurf, …) | that editor with Anthropic's Claude Code extension; the helper finds any VS Code-based editor from its `product.json` |
 | T3 Code | the T3 Code app and the Claude Code CLI (the prompt goes on the clipboard) |
 
-For Gemini: **Web (gemini.google.com)** needs nothing; **CLI (terminal)** and **Herdr** need the Antigravity CLI (`agy`) or the Gemini CLI (`gemini`); there is no App or editor choice. For Codex: **Web (chatgpt.com)** needs nothing; **App (Codex desktop)** needs the Codex desktop app (on macOS it is the ChatGPT app with Codex); **CLI (terminal)** and **Herdr** need the Codex CLI (`codex`); an editor needs OpenAI's Codex extension (its Codex panel opens and the prompt goes on the clipboard), and T3 Code needs the Codex CLI.
+For Gemini: **Web (gemini.google.com)** needs nothing; **CLI (terminal)**, **Herdr** and **Rex** need the Antigravity CLI (`agy`) or the Gemini CLI (`gemini`); there is no App or editor choice. For Codex: **Web (chatgpt.com)** needs nothing; **App (Codex desktop)** needs the Codex desktop app (on macOS it is the ChatGPT app with Codex); **CLI (terminal)**, **Herdr** and **Rex** need the Codex CLI (`codex`); an editor needs OpenAI's Codex extension (its Codex panel opens and the prompt goes on the clipboard), and T3 Code needs the Codex CLI.
 
 ## 2. Check the basics (you)
 

@@ -11,7 +11,8 @@ Requests (provider is "claude" when absent, or "gemini" or "codex"):
     {"type": "summarize", "video_id", "title", "bullets", "document", "route"?, "provider"?}
         -> writes the transcript document to disk and opens a session of the
            provider's CLI on it. route "herdr": a new tab in the one Herdr workspace
-           all summaries share; route "terminal": a new terminal window; no
+           all summaries share; route "rex": a new window in the one Rex
+           session all summaries share; route "terminal": a new terminal window; no
            route: Herdr when a Herdr server is running, else a terminal.
            bullets is 5, 10 or "custom" (the document carries the user's prompt).
     {"type": "open-ide", "video_id", "title", "bullets", "document"}
@@ -52,7 +53,7 @@ from pathlib import Path
 ###############################################################################
 
 HOST_NAME = "com.ytclaude.summarizer"
-HOST_VERSION = "1.4.0"
+HOST_VERSION = "1.5.0"
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 DATA_DIR = Path(os.environ.get("YT_SUMMARY_HOME") or os.environ.get("YT_CLAUDE_HOME") or Path.home() / ".yt-summary")  # install.py moves ~/.yt-claude-summary here
@@ -76,8 +77,8 @@ SAFE_PROMPT_PATTERN = re.compile(r"^[A-Za-z0-9 ._/:,-]+$")       # nothing cmd.e
 HERDR_CALLER_VARS = ("HERDR_ENV", "HERDR_PANE_ID", "HERDR_TAB_ID", "HERDR_WORKSPACE_ID")
 ALLOWED_BULLETS = (5, 10)
 CUSTOM_PROMPT = "custom"                                         # bullets value when the user wrote the prompt
-ROUTES = ("herdr", "terminal")
-SUMMARY_WORKSPACE_LABEL = "YouTube summaries"                    # every summary is a tab in this one workspace
+ROUTES = ("herdr", "terminal", "rex")
+SUMMARY_WORKSPACE_LABEL = "YouTube summaries"                    # every summary is a tab in this one workspace (Herdr) or session (Rex)
 CLAUDE_APP_URL = "claude://claude.ai/new"
 APP_PREFILL_MAX_CHARS = 14_336                                   # the app keeps at most this much of ?q=
 APP_URL_MAX_CHARS = 30_000                                       # under Windows' 32,767-character command line
@@ -304,14 +305,15 @@ def all_editors(env: dict, paths: dict[str, str | None] | None = None, home: Pat
 def detect(config: dict) -> dict:
     search_path = augmented_path(os.environ.get("PATH", ""), extra_bin_dirs())
     env = tool_environment(search_path)
-    names = ["herdr", *dict.fromkeys(exe for _p, exe, _n, _a in CLI_TOOLS)]
+    names = ["herdr", "rex", *dict.fromkeys(exe for _p, exe, _n, _a in CLI_TOOLS)]
     paths = find_executables({name: config.get(f"{name}_path") for name in names}, search_path)
     herdr = paths["herdr"]
     running = bool(herdr) and herdr_server_running(herdr, env)
+    rex = paths["rex"]
     clis = provider_clis(paths)
     editors = all_editors(env, paths)
     claude_editors = [{"name": e["name"], "scheme": e["scheme"]} for e in editors if e["kind"] == "vscode" and e["claude"]]
-    return {"ok": True, "host_version": HOST_VERSION, "platform": sys.platform, "claude_path": paths["claude"], "herdr_path": herdr, "herdr_running": running, "clis": clis, "claude_app": claude_app_installed(env), "codex_app": codex_app_installed(env), "editors": editors, "ide_editors": claude_editors, "data_dir": str(DATA_DIR), "env": env}
+    return {"ok": True, "host_version": HOST_VERSION, "platform": sys.platform, "claude_path": paths["claude"], "herdr_path": herdr, "herdr_running": running, "rex_path": rex, "rex_running": bool(rex) and rex_server_running(rex, env), "clis": clis, "claude_app": claude_app_installed(env), "codex_app": codex_app_installed(env), "editors": editors, "ide_editors": claude_editors, "data_dir": str(DATA_DIR), "env": env}
 
 
 def claude_cli(found: dict) -> dict:
@@ -547,6 +549,44 @@ def launch_herdr(found: dict, job: dict, prompt: str, now: dt.datetime, cli: dic
     note = f"{cli['name']} is waiting on a prompt in the new tab (first run: trust the folder)." if blocked else f"{cli['name']} is summarizing in the new tab."
     run_herdr(herdr, ["notification", "show", "YouTube summary started", "--body", label, "--sound", "none"], env, 10)
     return {"route": "herdr", "cli": cli["name"], "workspace_label": SUMMARY_WORKSPACE_LABEL, "tab_label": label, "workspace_id": opened["workspace_id"], "tab_id": tab_id, "pane_id": pane_id, "agent": name, "blocked": blocked, "raised": raised, "message": note}
+
+
+###############################################################################
+# Rex route: a window in one Rex session that every summary shares
+###############################################################################
+
+
+def rex_server_running(rex: str, env: dict) -> bool:
+    """Whether a Rex server answers; --autostart=false so checking never starts one."""
+    try:
+        out = subprocess.run([rex, "--autostart=false", "server", "status"], capture_output=True, text=True, timeout=HERDR_STATUS_TIMEOUT_SECONDS, env=env, stdin=subprocess.DEVNULL, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out.returncode == 0 and "endpoint:" in out.stdout
+
+
+def run_rex(rex: str, args: list[str], env: dict) -> dict:
+    out = subprocess.run([rex, *args], capture_output=True, text=True, timeout=30, env=env, stdin=subprocess.DEVNULL, check=False)
+    if out.returncode != 0:
+        raise RuntimeError(f"rex {args[0]} failed (exit {out.returncode}): {(out.stderr or out.stdout).strip()[:300]}")
+    return json.loads(out.stdout or "{}")
+
+
+def launch_rex(found: dict, job: dict, prompt: str, now: dt.datetime, cli: dict | None = None) -> dict:
+    """A new window running the model's CLI in the Rex session "YouTube summaries", made on first use."""
+    rex, env = found["rex_path"], found["env"]
+    cli = cli or claude_cli(found)
+    label = tab_label(job["title"])
+    command = ["--", cli["path"], *cli["args"], prompt]
+    sessions = run_rex(rex, ["ls", "--json"], env).get("sessions", [])
+    session = next((s["session_id"] for s in sessions if s.get("label") == SUMMARY_WORKSPACE_LABEL), None)
+    if session:
+        run_rex(rex, ["run", "-s", session, "--label", label, "--cwd", str(DATA_DIR), "--json", *command], env)
+    else:
+        run_rex(rex, ["new", SUMMARY_WORKSPACE_LABEL, "--cwd", str(DATA_DIR), "--window", label, "--json", *command], env)
+    if IS_MAC:
+        subprocess.run(["open", "-a", "Rex"], capture_output=True, timeout=10, env=env, check=False)  # bring the app forward when it is installed
+    return {"route": "rex", "cli": cli["name"], "session_label": SUMMARY_WORKSPACE_LABEL, "tab_label": label, "message": f"{cli['name']} is summarizing in a new Rex window."}
 
 
 ###############################################################################
@@ -877,8 +917,13 @@ def summarize(message: dict, config: dict, now: dt.datetime) -> dict:
         raise ValueError(f"route must be one of {ROUTES}, got {route!r}")
     if route == "herdr" and not found["herdr_running"]:
         return {"ok": False, "reason": "no-herdr", "message": "No Herdr server is running.", "detect": public_detection(found)}
-    use_herdr = found["herdr_running"] and route != "terminal" and not message.get("no_herdr")
-    launched = launch_herdr(found, job, prompt, now, cli) if use_herdr else launch_terminal(found, prompt, now, cli)
+    if route == "rex" and not found.get("rex_running"):
+        return {"ok": False, "reason": "no-rex", "message": "No Rex server is running.", "detect": public_detection(found)}
+    use_herdr = found["herdr_running"] and route not in ("terminal", "rex") and not message.get("no_herdr")
+    if route == "rex":
+        launched = launch_rex(found, job, prompt, now, cli)
+    else:
+        launched = launch_herdr(found, job, prompt, now, cli) if use_herdr else launch_terminal(found, prompt, now, cli)
     return {"ok": True, **launched, "transcript_path": str(path), "detect": public_detection(found)}
 
 

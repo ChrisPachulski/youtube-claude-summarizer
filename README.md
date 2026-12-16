@@ -59,7 +59,7 @@ The full install (macOS loader script, Linux flag file, the Claude Code trust pr
 
 The **Model** dropdown picks who writes the summary. Claude is the default; the choice is remembered, and so is each model's own "Opens in" choice.
 
-| Model | Web | App | Code / CLI and Herdr | IDE |
+| Model | Web | App | Code / CLI, Herdr and Rex | IDE |
 |---|---|---|---|---|
 | **Claude** | claude.ai | Claude desktop app | Claude Code (`claude`) | each VS Code-based editor with the Claude Code extension (prompt filled in); T3 Code (prompt on the clipboard) |
 | **Gemini** | gemini.google.com | none | Antigravity CLI (`agy -i`), else Gemini CLI (`gemini -i`) | none |
@@ -74,13 +74,14 @@ Same summary, five doors. Web is the default, because it needs nothing.
 | Choice | Needs | Summary opens in |
 |---|---|---|
 | **Herdr** | Claude Code and a running Herdr server | a new tab named `YT: <video title>` (title cut to 40 characters), running Claude Code, in one Herdr workspace named `YouTube summaries` that every summary shares (made on first use) |
+| **Rex** | the model's CLI and a running Rex server ([Rex](https://www.superlogical.com/rex), Superlogical's terminal for coding agents) | a new window named `YT: <video title>` running the model's CLI, in one Rex session named `YouTube summaries` that every summary shares (made on first use) |
 | **Code** | Claude Code | a new terminal window running Claude Code |
 | **App** | the Claude desktop app | a new chat in the app with the message filled in: press Enter. When the message is too long for the app's link (the app keeps about 14,000 characters), the video details and transcript go on the clipboard instead: press Cmd+V (macOS) or Ctrl+V after the filled-in instructions, then Enter |
 | **An editor, by name** (VS Code, Cursor, Windsurf, …) | that editor with Anthropic's Claude Code extension | a new Claude Code tab in the focused window with the prompt filled in: press Enter |
 | **T3 Code** | T3 Code and Claude Code | T3 Code comes to the front with the prompt on the clipboard: start a thread, paste, press Enter (T3 Code's links cannot carry a prompt) |
 | **Web** | nothing | a new claude.ai conversation in the browser |
 
-The dropdown lists the editors ready for the chosen model first, then Web (claude.ai), App (Claude desktop), Code (terminal) and Herdr, then any editor that is installed but lacks the model's extension (disabled, with what to install). The helper finds VS Code and its forks from each app's own `product.json`, so a fork it has never heard of still shows up under its own name. Web is the default until you pick another one. Choices this machine cannot use are disabled and marked "unavailable"; hover over one for the reason. If your stored choice stops working (for example Herdr is not running), the popup shows Web and says why. The choice is stored per browser profile on each machine, and the keyboard shortcut uses it. If the chosen route fails, the summary falls back to claude.ai.
+The dropdown lists the editors ready for the chosen model first, then Web (claude.ai), App (Claude desktop), Code (terminal), Herdr and Rex, then any editor that is installed but lacks the model's extension (disabled, with what to install). The helper finds VS Code and its forks from each app's own `product.json`, so a fork it has never heard of still shows up under its own name. Web is the default until you pick another one. Choices this machine cannot use are disabled and marked "unavailable"; hover over one for the reason. If your stored choice stops working (for example Herdr is not running), the popup shows Web and says why. The choice is stored per browser profile on each machine, and the keyboard shortcut uses it. If the chosen route fails, the summary falls back to claude.ai.
 
 ## How it works
 
