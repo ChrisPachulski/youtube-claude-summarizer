@@ -15,10 +15,11 @@ Requests (provider is "claude" when absent, or "gemini" or "codex"):
            route: Herdr when a Herdr server is running, else a terminal.
            bullets is 5, 10 or "custom" (the document carries the user's prompt).
     {"type": "open-ide", "video_id", "title", "bullets", "document"}
-        -> writes the transcript document like "summarize", then opens
-           <scheme>://anthropic.claude-code/open?prompt=... in the first editor
-           that has Anthropic's Claude Code extension (VS Code, Cursor, Windsurf,
-           VS Code Insiders, VSCodium). The prompt is filled in, not sent.
+        -> writes the transcript document like "summarize", then opens the chosen
+           editor ("editor": its id, else the first that can take the model).
+           Claude in VS Code or a fork: <scheme>://anthropic.claude-code/open?prompt=...,
+           the prompt filled in, not sent. Codex in VS Code or a fork, and T3 Code:
+           the app opens and the prompt goes on the clipboard.
     {"type": "open-app", "prefill"}
         -> opens a new chat in the Claude desktop app through its claude://
            link, message box filled with prefill, with the OS's own URL opener.
@@ -51,7 +52,7 @@ from pathlib import Path
 ###############################################################################
 
 HOST_NAME = "com.ytclaude.summarizer"
-HOST_VERSION = "1.3.0"
+HOST_VERSION = "1.4.0"
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 DATA_DIR = Path(os.environ.get("YT_SUMMARY_HOME") or os.environ.get("YT_CLAUDE_HOME") or Path.home() / ".yt-summary")  # install.py moves ~/.yt-claude-summary here
@@ -92,6 +93,12 @@ IDE_EDITORS = (
     ("VSCodium", "vscodium", ".vscode-oss"),
 )
 IDE_OPEN_URL = "{scheme}://anthropic.claude-code/open"
+CODEX_EXTENSION_GLOB = "openai.chatgpt-*"       # OpenAI's Codex extension for VS Code and forks
+CODEX_PANEL_URL = "{scheme}://openai.chatgpt/"  # opens the Codex panel; it fills in no prompt
+EDITOR_NAMES = {"vscode": "VS Code", "vscode-insiders": "VS Code Insiders", "vscodium": "VSCodium", "cursor": "Cursor", "windsurf": "Windsurf"}
+T3_BUNDLE_ID = "com.t3tools.t3code"
+T3_BUNDLES = ("T3 Code (Alpha).app", "T3 Code.app")
+T3_OPEN_URL = "t3code://app"                                     # opens T3 Code; its links carry no prompt
 PROVIDERS = ("claude", "gemini", "codex")
 DEFAULT_PROVIDER = "claude"
 # (provider, executable and Herdr agent kind, name, arguments before the prompt), in preference order.
@@ -238,6 +245,62 @@ def ide_editors(home: Path | None = None) -> list[dict]:
     return found
 
 
+def product_json_paths(home: Path) -> list[Path]:
+    """Where VS Code and its forks keep product.json on this OS."""
+    if IS_MAC:
+        roots, pattern = [Path("/Applications"), home / "Applications"], "*.app/Contents/Resources/app/product.json"
+    elif IS_WINDOWS:
+        roots, pattern = [Path(os.environ.get("LOCALAPPDATA", home / "AppData" / "Local")) / "Programs", Path(os.environ.get("ProgramFiles", r"C:\Program Files"))], "*/resources/app/product.json"
+    else:
+        roots, pattern = [Path("/usr/share"), Path("/opt"), Path("/usr/lib"), home / ".local" / "share"], "*/resources/app/product.json"
+    found = []
+    for root in roots:
+        try:
+            found.extend(root.glob(pattern))
+        except OSError:
+            continue
+    return found
+
+
+def read_product(path: Path) -> dict | None:
+    """Link scheme, home-folder name and display name of a VS Code-family app, from its product.json."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    scheme, folder = data.get("urlProtocol"), data.get("dataFolderName")
+    if not isinstance(scheme, str) or not isinstance(folder, str) or not folder.startswith("."):
+        return None
+    return {"scheme": scheme, "folder": folder, "name": EDITOR_NAMES.get(scheme) or data.get("nameLong") or data.get("nameShort") or scheme}
+
+
+def has_extension(home: Path, folder: str, pattern: str) -> bool:
+    try:
+        return any(p.is_dir() for p in (home / folder / "extensions").glob(pattern))
+    except OSError:
+        return False
+
+
+def vscode_editors(home: Path, products: list[dict]) -> list[dict]:
+    """VS Code and every fork found as an app, plus the known ones whose extensions folder exists; known ones first."""
+    known = [{"scheme": scheme, "folder": folder, "name": name} for name, scheme, folder in IDE_EDITORS]
+    order = [k["scheme"] for k in known]
+    present = products + [k for k in known if (home / k["folder"] / "extensions").is_dir()]
+    unique = list({p["scheme"]: p for p in reversed(present)}.values())
+    ranked = sorted(unique, key=lambda e: (order.index(e["scheme"]) if e["scheme"] in order else len(order), e["name"].lower()))
+    return [{"id": e["scheme"], "name": e["name"], "scheme": e["scheme"], "kind": "vscode", "claude": has_extension(home, e["folder"], IDE_EXTENSION_GLOB), "codex": has_extension(home, e["folder"], CODEX_EXTENSION_GLOB)} for e in ranked]
+
+
+def all_editors(env: dict, paths: dict[str, str | None] | None = None, home: Path | None = None) -> list[dict]:
+    """Every editor or agent app a summary can open in, with which models it can take (claude, codex)."""
+    home = home or Path.home()
+    paths = paths or {}
+    editors = vscode_editors(home, [p for p in map(read_product, product_json_paths(home)) if p])
+    if app_installed("t3code", T3_BUNDLE_ID, T3_BUNDLES, env):
+        editors.append({"id": "t3code", "name": "T3 Code", "scheme": "t3code", "kind": "t3code", "claude": bool(paths.get("claude")), "codex": bool(paths.get("codex"))})
+    return editors
+
+
 def detect(config: dict) -> dict:
     search_path = augmented_path(os.environ.get("PATH", ""), extra_bin_dirs())
     env = tool_environment(search_path)
@@ -246,7 +309,9 @@ def detect(config: dict) -> dict:
     herdr = paths["herdr"]
     running = bool(herdr) and herdr_server_running(herdr, env)
     clis = provider_clis(paths)
-    return {"ok": True, "host_version": HOST_VERSION, "platform": sys.platform, "claude_path": paths["claude"], "herdr_path": herdr, "herdr_running": running, "clis": clis, "claude_app": claude_app_installed(env), "codex_app": codex_app_installed(env), "ide_editors": ide_editors(), "data_dir": str(DATA_DIR), "env": env}
+    editors = all_editors(env, paths)
+    claude_editors = [{"name": e["name"], "scheme": e["scheme"]} for e in editors if e["kind"] == "vscode" and e["claude"]]
+    return {"ok": True, "host_version": HOST_VERSION, "platform": sys.platform, "claude_path": paths["claude"], "herdr_path": herdr, "herdr_running": running, "clis": clis, "claude_app": claude_app_installed(env), "codex_app": codex_app_installed(env), "editors": editors, "ide_editors": claude_editors, "data_dir": str(DATA_DIR), "env": env}
 
 
 def claude_cli(found: dict) -> dict:
@@ -589,18 +654,51 @@ def ide_link(scheme: str, prompt: str) -> str:
     return url
 
 
+def clipboard_command(env: dict) -> tuple[list[str], str]:
+    """The OS tool that puts text on the clipboard, and the encoding it reads."""
+    if IS_MAC:
+        return ["pbcopy"], "utf-8"
+    if IS_WINDOWS:
+        return ["clip"], "utf-16"                                # clip.exe reads UTF-16 with its byte-order mark
+    for argv in (["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]):
+        found = shutil.which(argv[0], path=env.get("PATH"))
+        if found:
+            return [found, *argv[1:]], "utf-8"
+    raise RuntimeError("no clipboard tool found (install wl-clipboard, xclip or xsel)")
+
+
+def copy_to_clipboard(text: str, env: dict) -> None:
+    argv, encoding = clipboard_command(env)
+    subprocess.run(argv, input=text.encode(encoding), capture_output=True, timeout=10, env=env, check=True)
+
+
+def editor_entry(editor: dict) -> dict:
+    """An editor as all_editors reports it; entries from before 1.4.0 are Claude Code-ready VS Code-family editors."""
+    return {"id": editor.get("scheme"), "kind": "vscode", "claude": True, "codex": False, **editor}
+
+
 def open_ide(message: dict, now: dt.datetime, env: dict, editors: list[dict] | None = None) -> dict:
-    editors = ide_editors() if editors is None else editors
-    if not editors:
-        return {"ok": False, "reason": "no-ide", "message": "No VS Code, Cursor, Windsurf, VS Code Insiders or VSCodium with Anthropic's Claude Code extension was found."}
-    editor = editors[0]
+    provider = message.get("provider") or DEFAULT_PROVIDER
+    listed = [editor_entry(e) for e in (all_editors(env) if editors is None else editors)]
+    usable = [e for e in listed if e.get(provider)]
+    wanted = message.get("editor")
+    editor = next((e for e in usable if e["id"] == wanted), None) if wanted else next(iter(usable), None)
+    if not editor:
+        what = next((e["name"] for e in listed if e["id"] == wanted), wanted) if wanted else "No editor"
+        return {"ok": False, "reason": "no-ide", "message": f"{what} with {'Anthropic' if provider == 'claude' else 'OpenAI'}'s {'Claude Code' if provider == 'claude' else 'Codex'} extension was not found."}
     sweep({"env": env}, now.timestamp())
     job = validate_job(message)
     path = write_transcript(job, now)
     prompt = cli_prompt(str(path.absolute()), job["bullets"], check_safe=False)
-    open_url(ide_link(editor["scheme"], prompt), env)
-    note = f"The prompt is filled in in {editor['name']}'s Claude Code tab. Press Enter there to send it."
-    return {"ok": True, "route": "ide", "editor": editor["name"], "scheme": editor["scheme"], "message": note, "transcript_path": str(path)}
+    reply = {"ok": True, "route": "ide", "editor": editor["name"], "editor_id": editor["id"], "scheme": editor["scheme"], "transcript_path": str(path)}
+    if provider == "claude" and editor["kind"] == "vscode":
+        open_url(ide_link(editor["scheme"], prompt), env)
+        return {**reply, "clipboard": False, "message": f"The prompt is filled in in {editor['name']}'s Claude Code tab. Press Enter there to send it."}
+    copy_to_clipboard(prompt, env)
+    open_url(T3_OPEN_URL if editor["kind"] == "t3code" else CODEX_PANEL_URL.format(scheme=editor["scheme"]), env)
+    where = "a new thread" if editor["kind"] == "t3code" else "the Codex panel"
+    paste = "Cmd+V" if IS_MAC else "Ctrl+V"
+    return {**reply, "clipboard": True, "message": f"{editor['name']} opened with the prompt on the clipboard: in {where}, press {paste}, then Enter."}
 
 
 ###############################################################################
@@ -793,8 +891,8 @@ def handle(message: dict, config: dict) -> dict:
     if kind == "summarize":
         return summarize(message, config, dt.datetime.now().astimezone())
     if kind == "open-ide":
-        search_path = augmented_path(os.environ.get("PATH", ""), extra_bin_dirs())
-        return open_ide(message, dt.datetime.now().astimezone(), tool_environment(search_path))
+        found = detect(config)
+        return open_ide(message, dt.datetime.now().astimezone(), found["env"], found["editors"])
     if kind == "open-app":
         search_path = augmented_path(os.environ.get("PATH", ""), extra_bin_dirs())
         if message.get("provider") == "codex":

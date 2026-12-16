@@ -13,9 +13,10 @@ This guide is for an AI agent such as Claude Code that is installing this extens
 | App (Claude desktop) | the Claude desktop app |
 | Code (terminal) | the Claude Code CLI (`claude`) |
 | Herdr | the Claude Code CLI and a running Herdr server |
-| IDE (VS Code, Cursor…) | VS Code, Cursor, Windsurf, VS Code Insiders or VSCodium, with Anthropic's Claude Code extension |
+| an editor by name (VS Code, Cursor, Windsurf, …) | that editor with Anthropic's Claude Code extension; the helper finds any VS Code-based editor from its `product.json` |
+| T3 Code | the T3 Code app and the Claude Code CLI (the prompt goes on the clipboard) |
 
-For Gemini: **Web (gemini.google.com)** needs nothing; **CLI (terminal)** and **Herdr** need the Antigravity CLI (`agy`) or the Gemini CLI (`gemini`); there is no App or IDE choice. For Codex: **Web (chatgpt.com)** needs nothing; **App (Codex desktop)** needs the Codex desktop app (on macOS it is the ChatGPT app with Codex); **CLI (terminal)** and **Herdr** need the Codex CLI (`codex`); there is no IDE choice.
+For Gemini: **Web (gemini.google.com)** needs nothing; **CLI (terminal)** and **Herdr** need the Antigravity CLI (`agy`) or the Gemini CLI (`gemini`); there is no App or editor choice. For Codex: **Web (chatgpt.com)** needs nothing; **App (Codex desktop)** needs the Codex desktop app (on macOS it is the ChatGPT app with Codex); **CLI (terminal)** and **Herdr** need the Codex CLI (`codex`); an editor needs OpenAI's Codex extension (its Codex panel opens and the prompt goes on the clipboard), and T3 Code needs the Codex CLI.
 
 ## 2. Check the basics (you)
 
@@ -27,7 +28,7 @@ For Gemini: **Web (gemini.google.com)** needs nothing; **CLI (terminal)** and **
 ## 3. Install what the person's choice needs (you)
 
 - **Code or Herdr**: install the Claude Code CLI using Anthropic's current instructions at https://code.claude.com/docs/en/setup. Then check that `claude --version` works in a new terminal. Herdr is a separate tool; only set it up if the person already uses it.
-- **IDE**: with VS Code installed, run `code --install-extension anthropic.claude-code`. On macOS, if `code` is not on the PATH, use `"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"`. For Cursor, Windsurf or VSCodium, install Anthropic's Claude Code extension from that editor's extensions view. The person must sign in to Claude in the editor once.
+- **An editor**: with VS Code installed, run `code --install-extension anthropic.claude-code`. On macOS, if `code` is not on the PATH, use `"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"`. For Cursor, Windsurf or VSCodium, install Anthropic's Claude Code extension from that editor's extensions view. The person must sign in to Claude in the editor once.
 - **App**: the person installs the Claude desktop app from https://claude.ai/download and signs in.
 - **Gemini CLI choices**: install the Antigravity CLI with Google's instructions at https://antigravity.google/docs/cli/install, then check `agy --version` in a new terminal; the person signs in once with `agy login`. The Gemini CLI (`gemini`) works too when `agy` is absent.
 - **Codex CLI choices**: install the Codex CLI with OpenAI's instructions at https://developers.openai.com/codex/cli, then check `codex --version`; the person signs in once with `codex login`.
@@ -38,8 +39,8 @@ For Gemini: **Web (gemini.google.com)** needs nothing; **CLI (terminal)** and **
 Pick a permanent folder. The browser loads the extension from this folder, so it must not be moved or deleted later.
 
 ```sh
-git clone https://github.com/ChrisPachulski/youtube-claude-summarizer.git
-cd youtube-claude-summarizer
+git clone https://github.com/ChrisPachulski/youtube-summary.git
+cd youtube-summary
 python3 install.py        # macOS / Linux
 py install.py             # Windows
 ```

@@ -734,7 +734,7 @@ def test_open_ide_without_an_editor_is_an_error_and_writes_nothing(host, tmp_pat
 
 
 def test_handle_open_ide_routes_to_open_ide(host, tmp_path, monkeypatch):
-    monkeypatch.setattr(host, "ide_editors", lambda home=None: EDITORS)
+    monkeypatch.setattr(host, "detect", lambda config: {"env": {"PATH": ""}, "editors": EDITORS})
     monkeypatch.setattr(host, "open_url", lambda url, env: seen.append(url))
     seen = []
     reply = host.handle({"type": "open-ide", **JOB}, {})
@@ -839,3 +839,101 @@ def test_open_codex_app_refuses_when_the_app_is_missing(host, monkeypatch, popen
     monkeypatch.setattr(host, "codex_app_installed", lambda env: False)
     reply = host.open_codex_app({"provider": "codex", **JOB}, NOW, {"PATH": "/usr/bin"})
     assert reply == {**reply, "ok": False, "reason": "no-app"} and popen_log == []
+
+
+###############################################################################
+# Editors: VS Code and its forks found from product.json, and T3 Code
+###############################################################################
+
+
+def write_product(root: Path, app: str, scheme: str, folder: str, name: str) -> Path:
+    path = root / app / "Contents" / "Resources" / "app" / "product.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"urlProtocol": scheme, "dataFolderName": folder, "nameLong": name, "nameShort": name}), encoding="utf-8")
+    return path
+
+
+def add_extension(home: Path, folder: str, name: str) -> None:
+    (home / folder / "extensions" / name).mkdir(parents=True)
+
+
+def test_read_product_takes_scheme_folder_and_a_friendly_name(host, tmp_path):
+    vscode = host.read_product(write_product(tmp_path, "Visual Studio Code.app", "vscode", ".vscode", "Visual Studio Code"))
+    assert vscode == {"scheme": "vscode", "folder": ".vscode", "name": "VS Code"}
+    trae = host.read_product(write_product(tmp_path, "Trae.app", "trae", ".trae", "Trae"))
+    assert trae["name"] == "Trae"
+    bad = tmp_path / "bad.json"
+    bad.write_text('{"urlProtocol": "x"}')
+    assert host.read_product(bad) is None
+
+
+def test_vscode_editors_lists_every_fork_found_and_which_models_each_can_take(host, tmp_path):
+    home = tmp_path / "home"
+    add_extension(home, ".cursor", "anthropic.claude-code-2.1.0")
+    add_extension(home, ".trae", "openai.chatgpt-26.1.0")
+    add_extension(home, ".vscode", "ms-python.python-1")
+    products = [{"scheme": "trae", "folder": ".trae", "name": "Trae"}, {"scheme": "vscode", "folder": ".vscode", "name": "VS Code"}]
+    editors = host.vscode_editors(home, products)
+    assert [e["id"] for e in editors] == ["vscode", "cursor", "trae"]
+    by_id = {e["id"]: e for e in editors}
+    assert by_id["cursor"]["claude"] and not by_id["cursor"]["codex"]
+    assert by_id["trae"]["codex"] and not by_id["trae"]["claude"]
+    assert not by_id["vscode"]["claude"]
+
+
+def test_all_editors_adds_t3_code_for_the_installed_clis(host, tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "product_json_paths", lambda home: [])
+    monkeypatch.setattr(host, "app_installed", lambda scheme, bundle, bundles, env: scheme == "t3code")
+    editors = host.all_editors({}, {"claude": "/bin/claude", "codex": None}, tmp_path)
+    assert editors == [{"id": "t3code", "name": "T3 Code", "scheme": "t3code", "kind": "t3code", "claude": True, "codex": False}]
+
+
+CURSOR = {"id": "cursor", "name": "Cursor", "scheme": "cursor", "kind": "vscode", "claude": True, "codex": True}
+T3 = {"id": "t3code", "name": "T3 Code", "scheme": "t3code", "kind": "t3code", "claude": True, "codex": True}
+
+
+def test_open_ide_opens_the_chosen_editor_with_the_claude_link(host, monkeypatch, popen_log):
+    monkeypatch.setattr(host, "IS_WINDOWS", False)
+    monkeypatch.setattr(host, "IS_MAC", True)
+    reply = host.open_ide({**JOB, "editor": "cursor"}, NOW, {"PATH": "/usr/bin"}, [{**CURSOR, "id": "vscode", "scheme": "vscode", "name": "VS Code"}, CURSOR])
+    assert reply["editor"] == "Cursor" and reply["clipboard"] is False
+    assert popen_log[0]["argv"][1].startswith("cursor://anthropic.claude-code/open?prompt=")
+
+
+def test_open_ide_for_codex_copies_the_prompt_and_opens_the_codex_panel(host, monkeypatch, popen_log):
+    monkeypatch.setattr(host, "IS_WINDOWS", False)
+    monkeypatch.setattr(host, "IS_MAC", True)
+    copied = []
+    monkeypatch.setattr(host, "copy_to_clipboard", lambda text, env: copied.append(text))
+    reply = host.open_ide({**JOB, "provider": "codex", "editor": "cursor"}, NOW, {"PATH": "/usr/bin"}, [CURSOR])
+    assert reply["clipboard"] is True and "Cmd+V" in reply["message"] and "Codex panel" in reply["message"]
+    assert copied[0].startswith("Summarize the YouTube video in ") and copied[0].endswith("the video details and the transcript.")
+    assert popen_log[0]["argv"] == ["open", "cursor://openai.chatgpt/"]
+
+
+def test_open_ide_for_t3_code_copies_the_prompt_and_opens_the_app(host, monkeypatch, popen_log):
+    monkeypatch.setattr(host, "IS_WINDOWS", False)
+    monkeypatch.setattr(host, "IS_MAC", False)
+    monkeypatch.setattr(host.shutil, "which", lambda name, path=None: "/usr/bin/xdg-open" if name == "xdg-open" else None)
+    monkeypatch.setattr(host, "copy_to_clipboard", lambda text, env: None)
+    reply = host.open_ide({**JOB, "editor": "t3code"}, NOW, {"PATH": "/usr/bin"}, [CURSOR, T3])
+    assert reply["editor"] == "T3 Code" and "a new thread, press Ctrl+V" in reply["message"]
+    assert popen_log[0]["argv"] == ["/usr/bin/xdg-open", "t3code://app"]
+
+
+def test_open_ide_names_a_chosen_editor_that_cannot_take_the_model(host, popen_log):
+    reply = host.open_ide({**JOB, "provider": "codex", "editor": "vscode"}, NOW, {"PATH": ""}, [{**CURSOR, "id": "vscode", "name": "VS Code", "codex": False}])
+    assert reply["ok"] is False and reply["message"] == "VS Code with OpenAI's Codex extension was not found."
+    assert popen_log == []
+
+
+@pytest.mark.parametrize(("mac", "windows", "tools", "expected"), [
+    (True, False, {}, (["pbcopy"], "utf-8")),
+    (False, True, {}, (["clip"], "utf-16")),
+    (False, False, {"xclip": "/usr/bin/xclip"}, (["/usr/bin/xclip", "-selection", "clipboard"], "utf-8")),
+])
+def test_clipboard_command_per_os(host, monkeypatch, mac, windows, tools, expected):
+    monkeypatch.setattr(host, "IS_MAC", mac)
+    monkeypatch.setattr(host, "IS_WINDOWS", windows)
+    monkeypatch.setattr(host.shutil, "which", lambda name, path=None: tools.get(name))
+    assert host.clipboard_command({"PATH": "/usr/bin"}) == expected
