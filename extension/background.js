@@ -8,6 +8,8 @@
 //   herdr    - the model's CLI (Claude Code; Antigravity CLI or Gemini CLI; Codex CLI)
 //              installed and a Herdr server running: a new tab in the one Herdr workspace
 //              every summary shares.
+//   rex      - the model's CLI installed and a Rex server running: a new window in the one Rex
+//              session "YouTube summaries" (made on first use).
 //   terminal - the model's CLI installed: new terminal window running it on the transcript.
 //   app      - Claude: the Claude desktop app, through its claude:// link with the message
 //              filled in; a transcript too long for the link goes on the clipboard.
@@ -311,7 +313,8 @@ async function summarizeTab(tab, options = {}) {
             : `${what} summary of "${video.title}": the prompt is filled in in ${reply.editor || 'your editor'}'s Claude Code tab. Press Enter in the editor to run it.`);
           return { ok: true, route: 'ide', provider, ...reply };
         }
-        const where = reply.route === 'herdr' ? `Herdr tab "${reply.tab_label}" of workspace "${reply.workspace_label}"` : `${reply.terminal} window`;
+        const where = reply.route === 'herdr' ? `Herdr tab "${reply.tab_label}" of workspace "${reply.workspace_label}"`
+          : reply.route === 'rex' ? `Rex window "${reply.tab_label}" of session "${reply.session_label}"` : `${reply.terminal} window`;
         done(`${what} summary of "${video.title}" started in ${where}. ${reply.message || ''}`.trim());
         return { ok: true, route: reply.route, provider, ...reply };
       }
