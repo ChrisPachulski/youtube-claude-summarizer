@@ -22,14 +22,16 @@ import install_lib as lib
 
 PARSER = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 PARSER.add_argument("--uninstall", action="store_true", help="remove the host and its browser registrations")
-PARSER.add_argument("--browser-dir", action="append", default=[], help="extra browser user-data folder to register in (macOS/Linux)")
+PARSER.add_argument("--browser-dir", action="append", default=[], help="extra browser user-data folder to register in (macOS/Linux); remembered for later installs and --uninstall")
 ARGS = PARSER.parse_args()
+EXTRA_DIRS = lib.merge_dirs(lib.remembered_dirs(lib.BROWSER_DIRS_FILE), ARGS.browser_dir)
 
 if ARGS.uninstall:
-    REMOVED = lib.unregister(ARGS.browser_dir)
+    REMOVED = lib.unregister(EXTRA_DIRS)
     print("Removed:\n" + ("\n".join(f"  {r}" for r in REMOVED) or "  nothing registered"))
 else:
     TOOLS = lib.find_tools()
     MANIFEST_PATH = lib.install_host_files(TOOLS)
-    REGISTERED = lib.register_windows(MANIFEST_PATH) if lib.IS_WINDOWS else lib.register_posix(MANIFEST_PATH, ARGS.browser_dir)
+    REGISTERED = lib.register_windows(MANIFEST_PATH) if lib.IS_WINDOWS else lib.register_posix(MANIFEST_PATH, EXTRA_DIRS)
+    lib.remember_dirs(lib.BROWSER_DIRS_FILE, EXTRA_DIRS)
     lib.report(TOOLS, REGISTERED)
