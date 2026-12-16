@@ -4,7 +4,7 @@ import importlib
 import json
 import sys
 import types
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -44,7 +44,7 @@ def test_host_name_matches_extension_and_host(lib):
 
 @pytest.mark.parametrize("windows", [True, False])
 def test_wrapper_runs_host_with_absolute_python(lib, windows):
-    text = lib.wrapper_text("/py/python3", Path("/h/yt_claude_host.py"), windows)
+    text = lib.wrapper_text("/py/python3", PurePosixPath("/h/yt_claude_host.py"), windows)  # same text on every OS
     if windows:
         assert text == '@echo off\r\n"/py/python3" -u "/h/yt_claude_host.py" %*\r\n'
     else:
@@ -83,6 +83,18 @@ def test_remembered_dirs_tolerates_missing_or_bad_record(lib, tmp_path):
     assert lib.remembered_dirs(tmp_path / "bad.json") == []
     (tmp_path / "dict.json").write_text('{"a": 1}')
     assert lib.remembered_dirs(tmp_path / "dict.json") == []
+
+
+def test_migrate_data_dir_moves_the_old_folder_once(lib, tmp_path):
+    old, new = tmp_path / ".yt-claude-summary", tmp_path / ".yt-summary"
+    (old / "transcripts").mkdir(parents=True)
+    (old / "transcripts" / "a.md").write_text("x")
+    assert lib.migrate_data_dir(old, new) == f"Moved {old} to {new}."
+    assert (new / "transcripts" / "a.md").read_text() == "x" and not old.exists()
+    assert lib.migrate_data_dir(old, new) is None
+    old.mkdir()
+    assert lib.migrate_data_dir(old, new).startswith("Left ")
+    assert old.exists()
 
 
 def test_install_host_files_writes_host_config_wrapper_and_manifest(lib):

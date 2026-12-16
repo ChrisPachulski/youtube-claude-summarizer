@@ -5,12 +5,12 @@
 #   tools/load_into_browsers_macos.sh            # from Terminal.app (needs Accessibility)
 #
 # Run it remotely with: open -a Terminal tools/load_into_browsers_macos.command
-# Writes a log to ~/.yt-claude-summary/load_browsers.log.
+# Writes a log to ~/.yt-summary/load_browsers.log.
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 EXT="$REPO/extension"
 ID="iieedpeopdmggmgeobnfgdifnednfhaa"
-LOG="$HOME/.yt-claude-summary/load_browsers.log"
+LOG="$HOME/.yt-summary/load_browsers.log"
 SUPPORT="$HOME/Library/Application Support"
 mkdir -p "$(dirname "$LOG")"
 
@@ -41,7 +41,7 @@ echo "== $(date '+%Y-%m-%d %H:%M:%S') $(hostname -s)" >> "$LOG"
 # can grant it, so open that settings page with a one-line note, at most once a day.
 if ! osascript -e 'tell application "System Events" to tell process "Finder" to get name of menu bar 1' >/dev/null 2>&1; then
   echo "no Accessibility permission for Terminal" >> "$LOG"
-  NAG="$HOME/.yt-claude-summary/accessibility_asked"
+  NAG="$HOME/.yt-summary/accessibility_asked"
   if [ ! -f "$NAG" ] || [ -n "$(find "$NAG" -mtime +0 2>/dev/null)" ]; then
     touch "$NAG"
     open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"

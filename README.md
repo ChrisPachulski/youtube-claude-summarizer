@@ -11,12 +11,13 @@
 
 Someone sends you a forty-minute video. You do not have forty minutes, and you are not sure you should believe it.
 
-YouTube to Claude Summary is a Chromium browser extension that reads the video's captions, hands them to Claude, and gets back 5 or 10 bullets that follow the creator's argument. Each bullet ends in a fact-check verdict. Prefer your own questions? A custom prompt replaces the instructions, verdicts included. You choose where Claude opens: claude.ai, the desktop app, a terminal, a Herdr tab, or your editor.
+YouTube to Claude Summary is a Chromium browser extension that reads the video's captions, hands them to Claude (or Gemini, or Codex), and gets back 5 or 10 bullets that follow the creator's argument. Each bullet ends in a fact-check verdict. Prefer your own questions? A custom prompt replaces the instructions, verdicts included. You choose the model, Claude by default, and where it opens: the website, the desktop app, a terminal, a Herdr tab, or your editor.
 
 ## Features
 
 - **A point of view, not a fact dump.** Bullet 1 is the creator's point and why they made the video. Each later bullet says what it does for that point. The last says what they want you to take away or do.
 - **A verdict on every bullet.** `[Accurate: source]`, `[Inaccurate: what is true, source]`, `[Disputed: the disagreement, source]`, `[Unverified]` or `[No claim]`, plus a last line that says whether Claude searched the web or answered from memory.
+- **Three models.** Claude is the default. **Gemini** runs through the Antigravity CLI (`agy`, or the Gemini CLI) or gemini.google.com. **Codex** runs through the Codex CLI, the Codex desktop app or chatgpt.com. Each model remembers its own "Opens in" choice.
 - **Five places to open it.** claude.ai, the Claude desktop app, Claude Code in a terminal, a Herdr tab (Herdr is a separate terminal tool; skip it if you do not use it), or the Claude Code extension in VS Code, Cursor, Windsurf, VS Code Insiders or VSCodium.
 - **Your prompt, if you want it.** **Custom** swaps your own instructions in wherever it opens.
 - **One shortcut.** **Alt+Shift+Y** summarizes the current video with the last choices you made in the popup.
@@ -33,11 +34,11 @@ cd youtube-claude-summarizer
 python3 install.py        # Windows: py install.py
 ```
 
-1. **Register the helper** with the command above, from a terminal where `claude` and `herdr` work. The helper is a small Python program that lets the browser see which of them exist. It needs Python 3.9 or newer. Only using the **Web** choice (claude.ai)? Skip this step.
+1. **Register the helper** with the command above, from a terminal where the CLIs you use work (`claude`, `agy` or `gemini`, `codex`, `herdr`). The helper is a small Python program that lets the browser see which of them exist. It needs Python 3.9 or newer. Only using the **Web** choice? Skip this step.
 2. **Load the extension.** Open `chrome://extensions` (`brave://extensions` in Brave), turn on **Developer mode**, click **Load unpacked**, pick the `extension` folder, then restart the browser once.
-3. **Summarize.** Open a YouTube video, click the extension icon, pick **5**, **10** or **Custom**, pick where it opens, click **Summarize**.
+3. **Summarize.** Open a YouTube video, click the extension icon, pick **5**, **10** or **Custom**, pick the model and where it opens, click **Summarize**.
 
-<p align="center"><img src=".github/assets/popup.png" width="320" alt="The extension popup: 10 bullets selected, Opens in set to Code (terminal), a Summarize button and the Alt+Shift+Y shortcut"></p>
+<p align="center"><img src=".github/assets/popup.png" width="320" alt="The extension popup: 10 bullets selected, Model set to Claude, Opens in set to Code (terminal), a Summarize button and the Alt+Shift+Y shortcut"></p>
 <!-- popup.png: a real render of extension/popup.html, popup.css and popup.js in headless Brave at 2x, with the chrome.* APIs stubbed (helper found; Herdr not running; sample tab title). Choices this machine cannot use show as "unavailable" inside the open dropdown, which a headless render cannot draw. -->
 
 What comes back, in the shape the default instructions ask for:
@@ -53,6 +54,18 @@ Checked with web search.
 ```
 
 The full install (macOS loader script, Linux flag file, the Claude Code trust prompt) is under [Reference](#reference).
+
+## Models
+
+The **Model** dropdown picks who writes the summary. Claude is the default; the choice is remembered, and so is each model's own "Opens in" choice.
+
+| Model | Web | App | Code / CLI and Herdr | IDE |
+|---|---|---|---|---|
+| **Claude** | claude.ai | Claude desktop app | Claude Code (`claude`) | Claude Code extension |
+| **Gemini** | gemini.google.com | none | Antigravity CLI (`agy -i`), else Gemini CLI (`gemini -i`) | none |
+| **Codex** | chatgpt.com | Codex desktop app (`codex://new`, prompt filled in, press Enter) | Codex CLI (`codex`) | none: Codex's editor extension has no link that fills in a prompt |
+
+The CLIs, the Codex app and Herdr get a prompt that points at the transcript file the helper saved, so a long video never has to fit in a link. The rest of this page describes Claude's doors; the others work the same way.
 
 ## Opens in
 
@@ -81,8 +94,8 @@ graph TD
     bg["background.js"]:::step
     helper{{"native_host detect"}}:::helper
     pick{"Stored choice usable?"}:::decision
-    web["Web: claude.ai/new"]:::route
-    app["App: claude:// link"]:::route
+    web["Web: claude.ai, gemini.google.com or chatgpt.com"]:::route
+    app["App: claude:// or codex:// link"]:::route
     file[("transcripts/date_time_videoId.md")]:::store
     code["Code: terminal window"]:::route
     herdr["Herdr: tab in YouTube summaries"]:::route
@@ -92,7 +105,7 @@ graph TD
     ytjs -->|"transcript text"| bg
     prompt -->|"5, 10 or Custom instructions"| bg
     bg -->|"asks what this machine has"| helper
-    helper -->|"claude, herdr, app, editors found"| pick
+    helper -->|"CLIs, herdr, apps, editors found"| pick
     pick -->|"Web, or choice unusable"| web
     pick -->|"App"| app
     pick -->|"Code, Herdr, IDE"| file
@@ -115,7 +128,7 @@ graph TD
 - **Point of view.** The default instructions tell Claude the video makes a point, not only a list of facts: bullet 1 gives the creator's point and why they made the video, each later bullet says what it does for that point (a reason, evidence, a turn), and the last bullet gives what the creator wants the viewer to take away or do. Bullets run up to 20 words so they can carry that link. A custom prompt saved before 1.4.0 keeps its old wording until you click **Reset to default**.
 - **Fact check.** The default instructions have Claude write the bullets from the transcript alone, so they report what the video says, then check each bullet against sources outside the video. Each bullet ends with one verdict: `[Accurate: source]`, `[Inaccurate: what is true, source]`, `[Disputed: the disagreement, source]`, `[Unverified]` or `[No claim]` (an opinion, a prediction, a personal story or an instruction). The last line reads "Checked with web search." or "Checked from memory, no web search.", so you can tell how much weight the verdicts carry. Claude Code searches the web by itself. On claude.ai and in the app, Claude searches when web search is available to your account ([Anthropic's help page](https://support.claude.com/en/articles/10684626-enable-and-use-web-search)). **Custom** starts from the same text; a custom prompt you saved before 1.3.0 keeps its old wording until you click **Reset to default**.
 - **Detection.** A browser extension cannot see local programs, so `install.py` registers a small native messaging helper (`native_host/`, Python standard library only). The extension asks it, each time it checks where a summary can open, whether `claude` exists and whether `herdr status` reports a running server. The helper also searches the usual install folders, because a browser-launched process may have a shorter `PATH` than your terminal.
-- **Claude Code route.** The helper saves the transcript to `~/.yt-claude-summary/transcripts/<date>_<time>_<videoId>.md`, with the instructions and video details at the top, then starts Claude Code in `~/.yt-claude-summary` with a one-line prompt pointing at that file.
+- **Claude Code route.** The helper saves the transcript to `~/.yt-summary/transcripts/<date>_<time>_<videoId>.md`, with the instructions and video details at the top, then starts Claude Code in `~/.yt-summary` with a one-line prompt pointing at that file.
   - Herdr: finds the workspace labelled `YouTube summaries` (`herdr workspace list`) and runs `herdr tab create --workspace <id> --label "YT: <title>" --focus`; if there is none, `herdr workspace create --label "YouTube summaries" --focus` and its first tab is renamed. Then `herdr agent start --kind claude -- "<prompt>"` in the new tab's pane.
   - Terminal: Terminal.app on macOS; Windows Terminal, or Command Prompt if that is missing, on Windows; on Linux `$TERMINAL`, then the first of x-terminal-emulator, gnome-terminal, konsole, xfce4-terminal, kitty, alacritty, wezterm, foot, tilix, terminator or xterm.
   - If the launch fails, the extension falls back to claude.ai.
@@ -141,13 +154,13 @@ Setting it up for someone else, or having Claude do it? Hand the agent [SETUP.md
    - macOS / Linux: `python3 install.py`
    - Windows: `py install.py`
 2. Open `brave://extensions` (or `chrome://extensions`), turn on **Developer mode**, click **Load unpacked**, and pick the `extension` folder.
-   On macOS, `tools/load_into_browsers_macos.command` does this for every installed Chrome and Brave: double-click it (Terminal needs Accessibility permission, and the screen must be unlocked). It logs to `~/.yt-claude-summary/load_browsers.log`.
+   On macOS, `tools/load_into_browsers_macos.command` does this for every installed Chrome and Brave: double-click it (Terminal needs Accessibility permission, and the screen must be unlocked). It logs to `~/.yt-summary/load_browsers.log`.
    On Linux with Chromium, you can instead add the folder to the `--load-extension=` line of `~/.config/chromium-flags.conf` (Arch and Omarchy read that file at every start), then restart Chromium.
 3. Open a YouTube video, click the extension icon, pick **5**, **10** or **Custom**, pick where it opens, click **Summarize**. Or press **Alt+Shift+Y** (change it at `brave://extensions/shortcuts`); the shortcut uses the last choices made in the popup.
 
 **Custom** shows a text box with the default instructions to edit. Your text replaces the summary instructions on every route; the video details and transcript still follow it. It is saved as you type (up to 2,500 characters, synced with your browser profile). **Reset to default** brings the standard text back.
 
-The first time Claude Code opens, it asks whether you trust the folder `~/.yt-claude-summary`. Say yes once; that folder holds the transcripts this tool writes and the helper's own files (`host/`, `launchers/`, `host.log`).
+The first time Claude Code opens, it asks whether you trust the folder `~/.yt-summary`. Say yes once; that folder holds the transcripts this tool writes and the helper's own files (`host/`, `launchers/`, `host.log`).
 
 Skip step 1 only if you will use Web alone: without the helper the extension always uses claude.ai. App and IDE need the helper too, and do not need Claude Code.
 
@@ -180,7 +193,7 @@ Skip step 1 only if you will use Web alone: without the helper the extension alw
 | `tools/make_icons.py` | Redraws the icons (needs Pillow). |
 | `tests/` | `pytest tests` for the helper and installer; `node --test tests/extension.test.mjs` for the extension. |
 
-`install.py` copies the helper into `~/.yt-claude-summary/host/` and registers it for every supported browser it finds (the list is in [SETUP.md](SETUP.md)): manifest files under each browser's `NativeMessagingHosts` folder on macOS and Linux, `HKEY_CURRENT_USER` registry keys on Windows. The extension ID is fixed by the `key` in `extension/manifest.json` (`iieedpeopdmggmgeobnfgdifnednfhaa`), so the registration works on every machine without editing anything.
+`install.py` copies the helper into `~/.yt-summary/host/` and registers it for every supported browser it finds (the list is in [SETUP.md](SETUP.md)): manifest files under each browser's `NativeMessagingHosts` folder on macOS and Linux, `HKEY_CURRENT_USER` registry keys on Windows. The extension ID is fixed by the `key` in `extension/manifest.json` (`iieedpeopdmggmgeobnfgdifnednfhaa`), so the registration works on every machine without editing anything.
 
 </details>
 
@@ -190,8 +203,8 @@ Skip step 1 only if you will use Web alone: without the helper the extension alw
 ## Troubleshooting
 
 - **Popup says it opens in claude.ai although Claude Code is installed.** Hover over a disabled dropdown choice for the helper's error. Re-run `install.py`, then restart the browser.
-- **Popup says "Helper is out of date".** The extension updated but the helper copy in `~/.yt-claude-summary/host` did not: run `install.py` again. Until then the routes the old helper cannot report are disabled (App before helper 1.1.0, IDE before 1.2.0), and a stored choice the old helper still reports (Code, Herdr, App on 1.1.0) stays selected.
-- **Check the helper by hand:** `~/.yt-claude-summary/host/yt_claude_host.sh --self-test` (Windows: `%USERPROFILE%\.yt-claude-summary\host\yt_claude_host.bat --self-test`) prints what it detects. Errors go to `~/.yt-claude-summary/host.log`.
+- **Popup says "Helper is out of date".** The extension updated but the helper copy in `~/.yt-summary/host` did not: run `install.py` again. Until then the routes the old helper cannot report are disabled (App before helper 1.1.0, IDE before 1.2.0), and a stored choice the old helper still reports (Code, Herdr, App on 1.1.0) stays selected.
+- **Check the helper by hand:** `~/.yt-summary/host/yt_claude_host.sh --self-test` (Windows: `%USERPROFILE%\.yt-summary\host\yt_claude_host.bat --self-test`) prints what it detects. Errors go to `~/.yt-summary/host.log`.
 - **Changed the extension's files (or pulled an update)?** Nothing to do: every 5 minutes the extension compares its code files with what it loaded and, if they changed, reloads itself once no summary or claude.ai handoff is pending. On Linux it never reloads itself: restart the browser after an update.
 - **"No transcript found"** means neither YouTube's player API nor the transcript panel gave a transcript. The message in brackets says why (no captions, an HTTP error, the panel did not load).
 - **A different terminal on Linux:** set `TERMINAL` in the environment the browser starts with.
@@ -203,7 +216,7 @@ Skip step 1 only if you will use Web alone: without the helper the extension alw
 
 ## Uninstall
 
-`python3 install.py --uninstall` (Windows: `py install.py --uninstall`), then remove the extension from the extensions page. Transcripts stay in `~/.yt-claude-summary/transcripts/` until you delete that folder.
+`python3 install.py --uninstall` (Windows: `py install.py --uninstall`), then remove the extension from the extensions page. Transcripts stay in `~/.yt-summary/transcripts/` until you delete that folder.
 
 </details>
 

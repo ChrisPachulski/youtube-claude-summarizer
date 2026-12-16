@@ -1,22 +1,22 @@
 {
   "manifest_version": 3,
   "name": "YouTube to Claude Summary",
-  "version": "1.5.1",
-  "description": "Summarize the YouTube video you are watching in 5 or 10 bullets, or with your own prompt, in claude.ai, the Claude app, Claude Code, Herdr or the Claude Code extension in your editor.",
+  "version": "1.6.0",
+  "description": "Summarize the YouTube video you are watching in 5 or 10 bullets, or with your own prompt, with Claude, Gemini or Codex: on the web, in the desktop app, in the CLI, in Herdr or in your editor.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAys9XcOXtAtMmnJoiaygmTBLV7FvkPwj+vLGVleaPUswmm5/7x2ihYrkO7yeDYSsY6SHb8awxFlHQ3a6qQMVwYcv252sfETBrbxCQI1VhgZBBzEWFAp95Qknj5V/Qmjdya1GNyTZ/pq0p/MScC0xtjED6Osal5yaTov8mUqv348FSHWWpo1eHV+fB/iCo18itLcMwINJ2P6om8Zh+QOCv/r7fEamFKL5HPQneRuh9qvEhmijO17l+m7uTrnQISEfOgeG9e2p57CBiONM64PufrRghWDvG+RA/zwNEwNCBf45kfpghrosBCUo0xWC8q7QkLEBQwBUXriDr9OOJt3ubDQIDAQAB",
   "minimum_chrome_version": "116",
   "permissions": ["nativeMessaging", "storage", "scripting", "notifications", "alarms", "offscreen", "clipboardWrite"],
-  "host_permissions": ["https://www.youtube.com/*", "https://m.youtube.com/*", "https://claude.ai/*"],
+  "host_permissions": ["https://www.youtube.com/*", "https://m.youtube.com/*", "https://claude.ai/*", "https://gemini.google.com/*", "https://chatgpt.com/*"],
   "background": { "service_worker": "background.js", "type": "module" },
   "action": {
-    "default_title": "Summarize this YouTube video with Claude",
+    "default_title": "Summarize this YouTube video with Claude, Gemini or Codex",
     "default_popup": "popup.html",
     "default_icon": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" }
   },
   "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" },
   "content_scripts": [
     { "matches": ["https://www.youtube.com/*", "https://m.youtube.com/*"], "js": ["content/youtube.js"], "run_at": "document_idle" },
-    { "matches": ["https://claude.ai/*"], "js": ["content/claude.js"], "run_at": "document_start" }
+    { "matches": ["https://claude.ai/*", "https://gemini.google.com/*", "https://chatgpt.com/*"], "js": ["content/chat.js"], "run_at": "document_start" }
   ],
   "commands": {
     "summarize-video": {

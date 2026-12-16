@@ -1,40 +1,38 @@
-// Service worker: picks the route and runs a summary.
+// Service worker: picks the model and route and runs a summary.
 //
-// Routes. The popup's "Opens in" dropdown (Web / App / Code / Herdr / IDE) picks one (stored
-// per machine). With no stored choice, or one this machine cannot use, the route is browser.
+// Model. The popup's "Model" dropdown picks Claude (the default), Gemini or Codex (stored per
+// machine). Each model remembers its own route.
+// Routes. The popup's "Opens in" dropdown (Web / App / Code or CLI / Herdr / IDE) picks one.
+// With no stored choice, or one this machine cannot use, the route is browser (Web).
 // What the native host (native_host/) reports decides which routes this machine can use:
-//   herdr    - Claude Code installed and a Herdr server running: a new tab in the one
-//              Herdr workspace every summary shares.
-//   terminal - Claude Code installed: new terminal window running Claude Code.
-//   app      - Claude desktop app installed: the helper opens a new chat through the
-//              app's claude:// link with the message filled in; a transcript too long for
-//              the link goes on the clipboard (browser API, the same on every OS).
-//   ide      - Anthropic's Claude Code extension in VS Code, Cursor, Windsurf, VS Code
-//              Insiders or VSCodium: the helper opens <scheme>://anthropic.claude-code/open
+//   herdr    - the model's CLI (Claude Code; Antigravity CLI or Gemini CLI; Codex CLI)
+//              installed and a Herdr server running: a new tab in the one Herdr workspace
+//              every summary shares.
+//   terminal - the model's CLI installed: new terminal window running it on the transcript.
+//   app      - Claude: the Claude desktop app, through its claude:// link with the message
+//              filled in; a transcript too long for the link goes on the clipboard.
+//              Codex: the Codex desktop app (ChatGPT), through codex://new with a prompt
+//              that points at the transcript file. Gemini has no app route.
+//   ide      - Claude only: Anthropic's Claude Code extension in VS Code, Cursor, Windsurf,
+//              VS Code Insiders or VSCodium, through <scheme>://anthropic.claude-code/open
 //              with the prompt filled in; the user presses Enter there.
-//   browser  - always: new claude.ai conversation. Every other route falls back to it.
+//   browser  - always: a new conversation on claude.ai, gemini.google.com or chatgpt.com.
+//              Every other route falls back to it.
 
 import { appHandoff, buildBrowserParts, buildDocument, CUSTOM, DEFAULT_BULLETS, isLength } from './prompt.js';
+import { APP_NAMES, availableRoutes, DEFAULT_PROVIDER, isProvider, pickRoute, PROVIDERS, routeKey, routeLabels, routeName, WEB } from './routes.js';
+
+export { availableRoutes, pickRoute, ROUTES } from './routes.js';
 
 const HOST_NAME = 'com.ytclaude.summarizer';
 const DETECT_TIMEOUT_MS = 20000;
 const SUMMARIZE_TIMEOUT_MS = 120000;
-// Long enough to log in to claude.ai and land back on the tab.
+// Long enough to log in to the website and land back on the tab.
 const JOB_TTL_MS = 10 * 60 * 1000;
 const YT_VIDEO_URL = /^https:\/\/(www|m)\.youtube\.com\/(watch\?|shorts\/|live\/)/;
 
-export const ROUTES = ['browser', 'app', 'terminal', 'herdr', 'ide'];
-// Short names for a route that failed, in the fallback message.
-const ROUTE_NAMES = { herdr: 'Herdr', terminal: 'Claude Code terminal', app: 'Claude app', ide: 'IDE' };
-const ROUTE_LABELS = {
-  herdr: 'Claude Code in a new tab of the Herdr workspace "YouTube summaries"',
-  terminal: 'Claude Code in a new terminal window',
-  app: 'a new chat in the Claude app',
-  ide: 'a new Claude Code tab in your editor, prompt filled in',
-  browser: 'a new claude.ai conversation',
-};
-// Oldest helper that understands routes, custom prompts, the app and the IDE.
-const MIN_HOST_VERSION = '1.2.0';
+// Oldest helper that understands the model choice (Gemini and Codex CLIs, the Codex app).
+const MIN_HOST_VERSION = '1.3.0';
 
 export function isVideoUrl(url) {
   return YT_VIDEO_URL.test(url || '');
@@ -64,22 +62,6 @@ function nativeRequest(message, timeoutMs) {
   });
 }
 
-export function availableRoutes(found) {
-  const ok = Boolean(found?.ok);
-  return {
-    browser: true,
-    app: ok && Boolean(found.claude_app),
-    terminal: ok && Boolean(found.claude_path),
-    herdr: ok && Boolean(found.claude_path) && Boolean(found.herdr_running),
-    ide: ok && Array.isArray(found.ide_editors) && found.ide_editors.length > 0,
-  };
-}
-
-// The stored choice when this machine can use it, else Web.
-export function pickRoute(available, preference) {
-  return ROUTES.includes(preference) && available[preference] ? preference : 'browser';
-}
-
 export function olderVersion(version, minimum) {
   const parts = (v) => String(v || '0').split('.').map((n) => Number(n) || 0);
   const [a, b] = [parts(version), parts(minimum)];
@@ -89,16 +71,25 @@ export function olderVersion(version, minimum) {
   return false;
 }
 
-async function detectRoute() {
-  const { forceRoute, route: preference } = await chrome.storage.local.get(['forceRoute', 'route']);
-  const finish = (r) => ({ ...r, preference: preference || null, chosen: pickRoute(r.available, preference) });
+// The model to use: the one asked for, else the stored one, else Claude.
+async function storedChoices(requested) {
+  const stored = await chrome.storage.local.get(['forceRoute', 'provider', ...PROVIDERS.map(routeKey)]);
+  const provider = isProvider(requested) ? requested : isProvider(stored.provider) ? stored.provider : DEFAULT_PROVIDER;
+  const preferences = Object.fromEntries(PROVIDERS.map((p) => [p, stored[routeKey(p)] || null]));
+  return { provider, preferences, forceRoute: stored.forceRoute };
+}
+
+async function detectRoute(requestedProvider) {
+  const { provider, preferences, forceRoute } = await storedChoices(requestedProvider);
+  const preference = preferences[provider];
+  const finish = (r) => ({ ...r, provider, preferences, preference, labels: routeLabels(provider, r.detect), available: availableRoutes(r.detect, provider), chosen: pickRoute(availableRoutes(r.detect, provider), preference) });
   // Developer override, see README.
-  if (forceRoute === 'browser') return finish({ route: 'browser', available: availableRoutes(null), host: false, error: 'forced to claude.ai by forceRoute' });
+  if (forceRoute === 'browser') return finish({ route: 'browser', detect: null, host: false, error: 'forced to the website by forceRoute' });
   try {
     const found = await nativeRequest({ type: 'detect' }, DETECT_TIMEOUT_MS);
-    return finish({ route: 'browser', available: availableRoutes(found), host: true, detect: found, helperOutdated: olderVersion(found?.host_version, MIN_HOST_VERSION) });
+    return finish({ route: 'browser', host: true, detect: found, helperOutdated: olderVersion(found?.host_version, MIN_HOST_VERSION) });
   } catch (err) {
-    return finish({ route: 'browser', available: availableRoutes(null), host: false, error: err.message });
+    return finish({ route: 'browser', detect: null, host: false, error: err.message });
   }
 }
 
@@ -149,6 +140,12 @@ async function openClaudeApp(video, length, customPrompt) {
   if (clipboard) await copyToClipboard(clipboard);
   const reply = await nativeRequest({ type: 'open-app', prefill }, DETECT_TIMEOUT_MS);
   return { ...reply, pasteNeeded: Boolean(clipboard) };
+}
+
+// Codex desktop app: the helper writes the transcript file and opens a thread whose prompt points at it.
+async function openCodexApp(video, length, customPrompt) {
+  const job = { type: 'open-app', provider: 'codex', video_id: video.videoId, title: video.title, bullets: length, document: buildDocument(video, length, customPrompt) };
+  return nativeRequest(job, SUMMARIZE_TIMEOUT_MS);
 }
 
 // ---- status reporting: popup (if open), badge, and a notification for the end state ----
@@ -204,7 +201,7 @@ async function fetchVideo(tabId) {
 // A job stays claimable until it is sent or expires, so a reload (Cloudflare check, login
 // redirect) on the same tab still finds it. Lookup is by URL token, else by tab id.
 
-// Drops every expired or orphaned claude.ai job, so nothing lingers in browser storage.
+// Drops every expired or orphaned website job, so nothing lingers in browser storage.
 export async function sweepJobs(now = Date.now()) {
   const all = await chrome.storage.session.get(null);
   const expiredJobs = Object.keys(all).filter((k) => k.startsWith('job:') && now - all[k].created > JOB_TTL_MS);
@@ -215,12 +212,12 @@ export async function sweepJobs(now = Date.now()) {
   return stale;
 }
 
-async function openClaudeWeb(video, length, customPrompt) {
+async function openWeb(provider, video, length, customPrompt) {
   await sweepJobs();
   const token = crypto.randomUUID();
-  const job = { ...buildBrowserParts(video, length, customPrompt), created: Date.now(), title: video.title };
+  const job = { ...buildBrowserParts(video, length, customPrompt), created: Date.now(), title: video.title, site: WEB[provider].site };
   await chrome.storage.session.set({ [`job:${token}`]: job });
-  const tab = await chrome.tabs.create({ url: `https://claude.ai/new#yt-claude=${token}`, active: true });
+  const tab = await chrome.tabs.create({ url: `${WEB[provider].url}#yt-claude=${token}`, active: true });
   await chrome.windows.update(tab.windowId, { focused: true, drawAttention: true }).catch(() => {});
   await chrome.storage.session.set({ [`tabjob:${tab.id}`]: token });
 }
@@ -238,9 +235,19 @@ async function findJob(token, tabId) {
   return { token: resolved, job };
 }
 
-async function claimJob(token, tabId) {
-  const found = await findJob(token, tabId);
-  return found ? { ...found.job, token: found.token } : null;
+// Hands a job only to a page on the site it was opened for.
+export function siteMatches(job, tabUrl) {
+  if (!job.site || !tabUrl) return true;
+  try {
+    return new URL(tabUrl).hostname === job.site;
+  } catch {
+    return false;
+  }
+}
+
+async function claimJob(token, tab) {
+  const found = await findJob(token, tab?.id);
+  return found && siteMatches(found.job, tab?.url) ? { ...found.job, token: found.token } : null;
 }
 
 async function finishJob(token, tabId) {
@@ -251,7 +258,7 @@ async function finishJob(token, tabId) {
 
 let running = false;
 
-// options: bullets (5, 10 or 'custom'), customPrompt, route; each falls back to the stored choice.
+// options: bullets (5, 10 or 'custom'), customPrompt, provider, route; each falls back to the stored choice.
 async function summarizeTab(tab, options = {}) {
   if (running) return { ok: false, message: 'A summary is already starting.' };
   if (!tab || !isVideoUrl(tab.url)) {
@@ -266,11 +273,22 @@ async function summarizeTab(tab, options = {}) {
     progress('Reading the transcript...');
     const video = await fetchVideo(tab.id);
     progress('Checking where to open it...');
-    const detection = await detectRoute();
+    const detection = await detectRoute(options.provider);
+    const { provider, labels } = detection;
     const route = pickRoute(detection.available, options.route ?? detection.preference);
+    const site = WEB[provider].site;
     let fallbackReason = null;
-    if (route === 'app') {
-      progress(`Opening ${ROUTE_LABELS.app}...`);
+    if (route === 'app' && provider === 'codex') {
+      progress(`Opening ${labels.app}...`);
+      const reply = await openCodexApp(video, length, customPrompt).catch((err) => ({ ok: false, message: err.message }));
+      if (reply.ok) {
+        done(`Codex app opened for the ${what} summary of "${video.title}": the prompt is filled in. Press Enter there to send it.`);
+        return { ok: true, route: 'app', provider, ...reply };
+      }
+      fallbackReason = `${APP_NAMES.codex} failed: ${reply.message}`;
+      progress(`${fallbackReason}. Using ${site} instead...`);
+    } else if (route === 'app') {
+      progress(`Opening ${labels.app}...`);
       const reply = await openClaudeApp(video, length, customPrompt).catch((err) => ({ ok: false, message: err.message }));
       if (reply.ok) {
         const paste = (await chrome.runtime.getPlatformInfo()).os === 'mac' ? 'Cmd+V' : 'Ctrl+V';
@@ -280,11 +298,11 @@ async function summarizeTab(tab, options = {}) {
         done(`Claude app opened for the ${what} summary of "${video.title}": ${next}`);
         return { ok: true, route: 'app', pasteNeeded: reply.pasteNeeded };
       }
-      fallbackReason = `${ROUTE_NAMES.app} failed: ${reply.message}`;
-      progress(`${fallbackReason}. Using claude.ai instead...`);
+      fallbackReason = `${APP_NAMES.claude} failed: ${reply.message}`;
+      progress(`${fallbackReason}. Using ${site} instead...`);
     } else if (route !== 'browser') {
-      progress(`Opening ${ROUTE_LABELS[route]}...`);
-      const job = { type: route === 'ide' ? 'open-ide' : 'summarize', route, video_id: video.videoId, title: video.title, bullets: length, document: buildDocument(video, length, customPrompt) };
+      progress(`Opening ${labels[route]}...`);
+      const job = { type: route === 'ide' ? 'open-ide' : 'summarize', route, provider, video_id: video.videoId, title: video.title, bullets: length, document: buildDocument(video, length, customPrompt) };
       const reply = await nativeRequest(job, SUMMARIZE_TIMEOUT_MS).catch((err) => ({ ok: false, message: err.message }));
       if (reply.ok) {
         if (route === 'ide') {
@@ -293,16 +311,16 @@ async function summarizeTab(tab, options = {}) {
         }
         const where = reply.route === 'herdr' ? `Herdr tab "${reply.tab_label}" of workspace "${reply.workspace_label}"` : `${reply.terminal} window`;
         done(`${what} summary of "${video.title}" started in ${where}. ${reply.message || ''}`.trim());
-        return { ok: true, route: reply.route, ...reply };
+        return { ok: true, route: reply.route, provider, ...reply };
       }
-      fallbackReason = `${ROUTE_NAMES[route]} failed: ${reply.message}`;
-      progress(`${fallbackReason}. Using claude.ai instead...`);
+      fallbackReason = `${routeName(provider, route, detection.detect)} failed: ${reply.message}`;
+      progress(`${fallbackReason}. Using ${site} instead...`);
     }
-    await openClaudeWeb(video, length, customPrompt);
-    // The popup closes when claude.ai takes focus, so the reason also goes in a notification that stays.
-    if (fallbackReason) notify('YouTube summary sent to claude.ai instead', fallbackReason);
-    broadcast({ state: 'working', text: fallbackReason ? `${fallbackReason}. Opened claude.ai instead; sending the transcript...` : 'Opened claude.ai; sending the transcript...' });
-    return fallbackReason ? { ok: true, route: 'browser', fallbackReason } : { ok: true, route: 'browser' };
+    await openWeb(provider, video, length, customPrompt);
+    // The popup closes when the website takes focus, so the reason also goes in a notification that stays.
+    if (fallbackReason) notify(`YouTube summary sent to ${site} instead`, fallbackReason);
+    broadcast({ state: 'working', text: fallbackReason ? `${fallbackReason}. Opened ${site} instead; sending the transcript...` : `Opened ${site}; sending the transcript...` });
+    return fallbackReason ? { ok: true, route: 'browser', provider, fallbackReason } : { ok: true, route: 'browser', provider };
   } catch (err) {
     failed(err.message);
     return { ok: false, message: err.message };
@@ -315,8 +333,8 @@ async function summarizeTab(tab, options = {}) {
 
 // An unpacked extension reads its files from the repo folder, but the browser keeps
 // running the background script it loaded. After a git pull the extension reloads
-// itself, once no summary or claude.ai handoff is in flight (a reload clears them).
-const CODE_FILES = ['manifest.json', 'background.js', 'prompt.js', 'popup.html', 'popup.js', 'popup.css', 'offscreen.html', 'offscreen.js', 'content/youtube.js', 'content/claude.js'];
+// itself, once no summary or website handoff is in flight (a reload clears them).
+const CODE_FILES = ['manifest.json', 'background.js', 'prompt.js', 'routes.js', 'popup.html', 'popup.js', 'popup.css', 'offscreen.html', 'offscreen.js', 'content/youtube.js', 'content/chat.js'];
 const CODE_CHECK_MINUTES = 5;
 
 export async function codeFingerprint() {
@@ -358,11 +376,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   };
   switch (message?.type) {
     case 'detect':
-      return reply(detectRoute().then((r) => ({ ...r, labels: ROUTE_LABELS, label: ROUTE_LABELS[r.chosen] })));
+      return reply(detectRoute(message.provider).then((r) => ({ ...r, label: r.labels[r.chosen] })));
     case 'summarize':
-      return reply(chrome.tabs.get(message.tabId).then((tab) => summarizeTab(tab, { bullets: message.bullets, customPrompt: message.customPrompt, route: message.route })));
+      return reply(chrome.tabs.get(message.tabId).then((tab) => summarizeTab(tab, { bullets: message.bullets, customPrompt: message.customPrompt, provider: message.provider, route: message.route })));
     case 'claude-claim-job':
-      return reply(claimJob(message.token, sender.tab?.id).then((job) => ({ job })));
+      return reply(claimJob(message.token, sender.tab).then((job) => ({ job })));
     case 'claude-job-result':
       if (message.ok) {
         finishJob(message.token, sender.tab?.id);

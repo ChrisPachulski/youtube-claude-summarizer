@@ -93,7 +93,7 @@ const LONG_TRANSCRIPT = '[00:00] word '.repeat(5022);
 
 beforeEach(() => {
   chrome._transcript = undefined;
-  chrome._local.delete('route');
+  ['route', 'route_gemini', 'route_codex', 'provider'].forEach((k) => chrome._local.delete(k));
   chrome.runtime._copied.length = 0;
   chrome.runtime._copyOk = true;
   chrome._session.clear();
@@ -266,7 +266,7 @@ test('reloadIfCodeChanged never reloads on Linux, where the extension is loaded 
 
 // ---- route dropdown, Claude app, custom prompt ----
 
-const APP_HOST = { ok: true, host_version: '1.2.0', claude_path: '/c', herdr_running: true, claude_app: true, ide_editors: [{ name: 'VS Code', scheme: 'vscode' }] };
+const APP_HOST = { ok: true, host_version: '1.3.0', claude_path: '/c', herdr_running: true, claude_app: true, ide_editors: [{ name: 'VS Code', scheme: 'vscode' }] };
 
 test('availableRoutes and pickRoute honour a usable stored choice only', () => {
   assert.deepEqual(bg.availableRoutes(APP_HOST), { browser: true, app: true, terminal: true, herdr: true, ide: true });
@@ -547,12 +547,19 @@ test('a stored IDE choice falls back to Web when no editor is found', async () =
 async function openPopup() {
   const { readFile } = await import('node:fs/promises');
   const html = await readFile(new URL('../extension/popup.html', import.meta.url), 'utf8');
-  const options = [...html.matchAll(/<option value="(\w+)"([^>]*)>([^<]*)<\/option>/g)].map(([, value, attrs, text]) => (
+  const optionsOf = (id) => [...html.match(new RegExp(`<select id="${id}"[\\s\\S]*?</select>`))[0].matchAll(/<option value="(\w+)"([^>]*)>([^<]*)<\/option>/g)].map(([, value, attrs, text]) => (
     { value, textContent: text, disabled: /\bdisabled\b/.test(attrs), title: '', dataset: {} }
   ));
   const generic = () => ({ textContent: '', className: '', hidden: false, disabled: false, dataset: {}, classList: { toggle() {} }, setAttribute() {}, listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; }, focus() {} });
-  const select = { ...generic(), options, value: 'browser', get selectedOptions() { return options.filter((o) => o.value === select.value); } };
-  const elements = { 'route-select': select };
+  const makeSelect = (id, value) => {
+    const options = optionsOf(id);
+    const select = { ...generic(), options, value, get selectedOptions() { return options.filter((o) => o.value === select.value); } };
+    return select;
+  };
+  const select = makeSelect('route-select', 'browser');
+  const options = select.options;
+  const model = makeSelect('provider-select', 'claude');
+  const elements = { 'route-select': select, 'provider-select': model };
   globalThis.document = { getElementById: (id) => (elements[id] ||= generic()), querySelectorAll: () => [] };
   const savedListener = chrome._listeners.message;
   const savedSend = chrome.runtime.sendMessage;
@@ -567,6 +574,8 @@ async function openPopup() {
     options,
     detail: elements.route,
     pick: async (value) => { select.value = value; await select.listeners.change(); },
+    model,
+    pickModel: async (value) => { model.value = value; await model.listeners.change(); },
   };
 }
 
@@ -585,7 +594,7 @@ test('the Opens in dropdown lists Web, App, Code, Herdr, IDE in that order, labe
 });
 
 test('an unusable choice is disabled, marked unavailable, and carries its reason in the option title', async () => {
-  chrome._native = () => ({ ok: true, host_version: '1.2.0', claude_path: '/c', herdr_running: false, claude_app: false, ide_editors: [] });
+  chrome._native = () => ({ ok: true, host_version: '1.3.0', claude_path: '/c', herdr_running: false, claude_app: false, ide_editors: [] });
   const popup = await openPopup();
   const byValue = Object.fromEntries(popup.options.map((o) => [o.value, o]));
   assert.equal(byValue.browser.disabled, false);
@@ -636,7 +645,7 @@ test('changing the dropdown stores the choice, a reopened popup shows it, and th
 });
 
 test('picking a disabled option stores nothing', async () => {
-  chrome._native = () => ({ ok: true, host_version: '1.2.0', claude_path: '/c', herdr_running: false });
+  chrome._native = () => ({ ok: true, host_version: '1.3.0', claude_path: '/c', herdr_running: false });
   const popup = await openPopup();
   await popup.pick('herdr');
   assert.equal(chrome._local.has('route'), false);
@@ -655,8 +664,109 @@ test('a stored choice this machine cannot use falls back to Web and the detail l
   assert.equal(bg.pickRoute({ browser: true, herdr: false }, 'herdr'), 'browser');
 });
 
-test('the manifest version is 1.5.1', async () => {
+test('the manifest version is 1.6.0', async () => {
   const { readFile } = await import('node:fs/promises');
   const manifest = JSON.parse(await readFile(new URL('../extension/manifest.json', import.meta.url), 'utf8'));
-  assert.equal(manifest.version, '1.5.1');
+  assert.equal(manifest.version, '1.6.0');
+});
+
+// ---- model choice: Claude (default), Gemini, Codex ----
+
+const AGY = { path: '/bin/agy', exe: 'agy', name: 'Antigravity CLI', args: ['-i'] };
+const CODEX = { path: '/bin/codex', exe: 'codex', name: 'Codex CLI', args: [] };
+const ALL_HOST = { ...APP_HOST, codex_app: true, clis: { claude: { path: '/c', exe: 'claude', name: 'Claude Code', args: [] }, gemini: AGY, codex: CODEX } };
+
+test('each model offers its own routes: Gemini has no app or IDE, Codex has its app but no IDE', () => {
+  assert.deepEqual(bg.availableRoutes(ALL_HOST, 'gemini'), { browser: true, app: false, terminal: true, herdr: true, ide: false });
+  assert.deepEqual(bg.availableRoutes(ALL_HOST, 'codex'), { browser: true, app: true, terminal: true, herdr: true, ide: false });
+  assert.deepEqual(bg.availableRoutes(ALL_HOST, 'claude'), { browser: true, app: true, terminal: true, herdr: true, ide: true });
+  assert.deepEqual(bg.availableRoutes({ ...ALL_HOST, codex_app: false, clis: { ...ALL_HOST.clis, codex: null } }, 'codex'), { browser: true, app: false, terminal: false, herdr: false, ide: false });
+});
+
+test('a helper from before the model choice offers Gemini and Codex only on the web', () => {
+  const old = { ok: true, host_version: '1.2.0', claude_path: '/c', herdr_running: true, claude_app: true };
+  assert.deepEqual(bg.availableRoutes(old, 'gemini'), { browser: true, app: false, terminal: false, herdr: false, ide: false });
+  assert.deepEqual(bg.availableRoutes(old, 'codex'), { browser: true, app: false, terminal: false, herdr: false, ide: false });
+});
+
+test('detect reports the stored model, its own remembered route and labels naming its CLI', async () => {
+  chrome._native = () => ALL_HOST;
+  await chrome.storage.local.set({ provider: 'gemini', route: 'ide', route_gemini: 'herdr' });
+  const r = await send({ type: 'detect' });
+  assert.equal(r.provider, 'gemini');
+  assert.equal(r.chosen, 'herdr');
+  assert.deepEqual(r.preferences, { claude: 'ide', gemini: 'herdr', codex: null });
+  assert.match(r.labels.herdr, /^Antigravity CLI in a new tab/);
+  assert.equal(r.labels.browser, 'a new gemini.google.com conversation');
+  const claude = await send({ type: 'detect', provider: 'claude' });
+  assert.equal(claude.chosen, 'ide');
+});
+
+test('the Codex CLI choice sends provider codex to the helper', async () => {
+  const seen = [];
+  chrome._native = (m) => { seen.push(m); return m.type === 'detect' ? ALL_HOST : { ok: true, route: 'terminal', terminal: 'Terminal', message: 'Codex CLI opened in a new Terminal window.' }; };
+  const r = await send({ type: 'summarize', tabId: 1, bullets: 5, provider: 'codex', route: 'terminal' });
+  assert.equal(r.ok, true);
+  const job = seen.find((m) => m.type === 'summarize');
+  assert.equal(job.provider, 'codex');
+  assert.equal(job.route, 'terminal');
+  assert.match(chrome._notifications.at(-1).message, /Codex CLI opened/);
+});
+
+test('the Codex app choice hands the helper the transcript document, not the clipboard', async () => {
+  chrome._transcript = LONG_TRANSCRIPT;
+  const seen = [];
+  chrome._native = (m) => { seen.push(m); return m.type === 'detect' ? ALL_HOST : { ok: true, route: 'app' }; };
+  const r = await send({ type: 'summarize', tabId: 1, bullets: 10, provider: 'codex', route: 'app' });
+  assert.equal(r.route, 'app');
+  const open = seen.find((m) => m.type === 'open-app');
+  assert.equal(open.provider, 'codex');
+  assert.equal(open.video_id, 'zjkBMFhNj_g');
+  assert.match(open.document, /exactly 10 bullet points/);
+  assert.equal(open.prefill, undefined);
+  assert.equal(chrome.runtime._copied.length, 0);
+  assert.match(chrome._notifications.at(-1).message, /^Codex app opened for the 10-bullet summary/);
+});
+
+test('Gemini on the web opens gemini.google.com, and a failed Codex route falls back to chatgpt.com', async () => {
+  chrome._native = (m) => (m.type === 'detect' ? ALL_HOST : { ok: false, message: 'no terminal' });
+  await send({ type: 'summarize', tabId: 1, bullets: 5, provider: 'gemini', route: 'browser' });
+  assert.match(chrome._created[0].url, /^https:\/\/gemini\.google\.com\/app#yt-claude=[0-9a-f-]+$/);
+  const r = await send({ type: 'summarize', tabId: 1, bullets: 5, provider: 'codex', route: 'terminal' });
+  assert.equal(r.route, 'browser');
+  assert.match(r.fallbackReason, /^Codex CLI terminal failed: no terminal$/);
+  assert.match(chrome._created[1].url, /^https:\/\/chatgpt\.com\/#yt-claude=/);
+  assert.ok(chrome._notifications.some((n) => n.title === 'YouTube summary sent to chatgpt.com instead'));
+});
+
+test('a website job is handed only to a page on its own site', async () => {
+  await send({ type: 'summarize', tabId: 1, bullets: 5, provider: 'codex', route: 'browser' });
+  const tab = chrome._created[0];
+  const token = tab.url.split('yt-claude=')[1];
+  const wrong = await send({ type: 'claude-claim-job', token }, { tab: { id: tab.id, url: 'https://claude.ai/new' } });
+  assert.equal(wrong.job, null);
+  const right = await send({ type: 'claude-claim-job', token }, { tab: { id: tab.id, url: 'https://chatgpt.com/' } });
+  assert.equal(right.job.site, 'chatgpt.com');
+});
+
+test('the Model dropdown lists Claude first, and switching it relabels and re-checks the routes', async () => {
+  chrome._native = () => ALL_HOST;
+  const popup = await openPopup();
+  assert.deepEqual(popup.model.options.map((o) => o.value), ['claude', 'gemini', 'codex']);
+  assert.equal(popup.model.value, 'claude');
+  await popup.pickModel('codex');
+  assert.equal(chrome._local.get('provider'), 'codex');
+  const byValue = Object.fromEntries(popup.options.map((o) => [o.value, o]));
+  assert.equal(byValue.browser.textContent, 'Web (chatgpt.com)');
+  assert.equal(byValue.app.textContent, 'App (Codex desktop)');
+  assert.equal(byValue.ide.disabled, true);
+  assert.match(byValue.ide.title, /Codex's editor extension has no link/);
+  await popup.pick('app');
+  assert.equal(chrome._local.get('route_codex'), 'app');
+  assert.equal(chrome._local.has('route'), false);
+  await popup.pickModel('gemini');
+  assert.equal(popup.select.value, 'browser');
+  assert.equal(Object.fromEntries(popup.options.map((o) => [o.value, o])).app.title, 'Gemini has no desktop app the helper can open with a prompt.');
+  const reopened = await openPopup();
+  assert.equal(reopened.model.value, 'gemini');
 });
