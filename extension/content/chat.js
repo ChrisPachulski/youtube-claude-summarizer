@@ -89,6 +89,7 @@
   // ---- the model and effort picked in the popup, chosen in the site's own menus ----
 
   const MENU_WAIT_MS = 3000;
+  const SLIDER_SAVE_MS = 1200;
   const textOf = (el) => (el?.textContent || '').replace(/\s+/g, ' ').trim();
   const visible = (el) => !el.closest('[inert], [aria-hidden="true"]');
   const menuItems = (root = document) => [...root.querySelectorAll('[role="menuitem"], [role="menuitemradio"]')].filter(visible);
@@ -107,6 +108,7 @@
 
   async function openMenu(button) {
     closeMenus();
+    await waitFor(() => !document.querySelector('[role="menu"]'), 1500, 100);   // a closing menu would swallow the press
     await sleep(150);
     press(button);
     return waitFor(() => menuItems().length && document.querySelector('[role="menu"]'), MENU_WAIT_MS, 100);
@@ -129,9 +131,14 @@
     const words = EFFORT_WORDS[effort] || [effort];
     const named = names.findIndex((n) => words.includes(n.toLowerCase()));
     if (named >= 0) return named;
+    if (effort === 'max' || effort === 'ultra') return names.length - 1;   // the highest the model offers
+    if (effort === 'none' || effort === 'low') return 0;
     const rank = Math.max(0, EFFORT_RANK.indexOf(effort));
     return Math.round((rank / (EFFORT_RANK.length - 1)) * (names.length - 1));
   }
+
+  // What a site took in place of what was asked for, told to the user with the result.
+  const substitutions = [];
 
   const PICKERS = {
     'claude.ai': {
@@ -160,7 +167,13 @@
       },
       async effort(choice) {
         const words = (l) => l.split(/\s+/);
-        if (words(this.label(this.button())).includes(choice.effortLabel)) return true;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          if (words(this.label(this.button())).includes(choice.effortLabel)) return true;
+          await this.pickEffort(choice);
+        }
+        return words(this.label(this.button())).includes(choice.effortLabel);
+      },
+      async pickEffort(choice) {
         await openMenu(this.button());
         this.learn(menuItems().filter((i) => i.getAttribute('role') === 'menuitemradio'));
         const trigger = menuItems().find((i) => textOf(i).startsWith('Effort'));
@@ -171,8 +184,8 @@
         press(row);
         await sleep(400);
         closeMenus();
-        await sleep(200);
-        return words(this.label(this.button())).includes(choice.effortLabel);
+        await sleep(300);
+        return true;
       },
     },
     'chatgpt.com': {
@@ -208,12 +221,21 @@
         let now = parse();
         if (!now) { closeMenus(); return false; }
         while (now.at > 1) { await step('ArrowLeft'); const next = parse(); if (!next || next.at === now.at) break; now = next; }
-        const names = [now.name];
-        while (names.length < now.of) { await step('ArrowRight'); const next = parse(); if (!next) break; names.push(next.name); }
-        const target = levelFor(choice.effort, names) + 1;
-        let at = parse()?.at || names.length;
-        while (at > target) { await step('ArrowLeft'); at -= 1; }
-        while (at < target) { await step('ArrowRight'); at += 1; }
+        // One slider runs across models (Sol Instant ... Astra Pro): with a model picked, only its own steps count.
+        const own = choice.modelLabel ? choice.modelLabel.replace(/^GPT-/, '') : null;
+        const steps = [{ name: now.name, model: this.current() }];
+        while (steps.length < now.of) { await step('ArrowRight'); const next = parse(); if (!next) break; steps.push({ name: next.name, model: this.current() }); }
+        const allowed = steps.map((s, i) => ({ ...s, at: i + 1 })).filter((s) => !own || s.model.startsWith(own));
+        if (!allowed.length) { closeMenus(); return false; }
+        const picked = allowed[levelFor(choice.effort, allowed.map((s) => s.name))];
+        const target = picked.at;
+        if (!(EFFORT_WORDS[choice.effort] || []).includes(picked.name.toLowerCase())) substitutions.push(`${SITE_NAME} has no ${choice.effortLabel} effort for this model, so it uses ${picked.name}`);
+        // chatgpt.com keeps only steps it had time to save, so the way to the target goes slowly.
+        const settle = async (key) => { await step(key); await sleep(SLIDER_SAVE_MS); };
+        let at = parse()?.at || steps.length;
+        while (at > target) { await settle('ArrowLeft'); at -= 1; }
+        while (at < target) { await settle('ArrowRight'); at += 1; }
+        await sleep(SLIDER_SAVE_MS);
         const landed = parse();
         closeMenus();
         return Boolean(landed) && landed.at === target;
@@ -247,7 +269,7 @@
       await sleep(200);
       if (!ok) missed.push(`could not pick ${kind === 'model' ? label : `${label} effort`} in ${SITE_NAME}'s menu`);
     }
-    return missed;
+    return [...missed, ...substitutions.splice(0)];
   }
 
   function pasteText(editor, text) {
