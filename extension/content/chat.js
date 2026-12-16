@@ -124,7 +124,7 @@
 
   // Which of a slider's levels an effort means, by name, else by position.
   const EFFORT_WORDS = { none: ['none', 'instant'], low: ['low', 'light', 'instant'], medium: ['medium', 'standard'], high: ['high'], xhigh: ['extra high', 'extra', 'xhigh', 'heavy'], max: ['max', 'maximum', 'pro'], ultra: ['ultra', 'pro'] };
-  const EFFORT_RANK = ['low', 'medium', 'high', 'xhigh', 'max'];
+  const EFFORT_RANK = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
   function levelFor(effort, names) {
     const words = EFFORT_WORDS[effort] || [effort];
     const named = names.findIndex((n) => words.includes(n.toLowerCase()));
@@ -162,6 +162,7 @@
         const words = (l) => l.split(/\s+/);
         if (words(this.label(this.button())).includes(choice.effortLabel)) return true;
         await openMenu(this.button());
+        this.learn(menuItems().filter((i) => i.getAttribute('role') === 'menuitemradio'));
         const trigger = menuItems().find((i) => textOf(i).startsWith('Effort'));
         if (!trigger) return false;
         const sub = await openSubmenu(trigger);
@@ -200,11 +201,12 @@
       async effort(choice) {
         await openMenu(this.button());
         const slider = await waitFor(() => document.querySelector('[data-reasoning-slider="true"]'), MENU_WAIT_MS, 100);
+        if (!slider) { closeMenus(); return false; }
         const status = () => textOf(slider.closest('[data-model-picker-power-slider]')?.parentElement?.querySelector('[role="status"]') || document.querySelector('[data-model-picker-power-slider]')?.parentElement?.querySelector('[role="status"]'));
         const parse = () => { const m = status().match(/^([^,]+), (\d+) of (\d+)/); return m ? { name: m[1], at: Number(m[2]), of: Number(m[3]) } : null; };
         const step = async (key) => { slider.focus(); slider.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })); await sleep(250); };
         let now = parse();
-        if (!slider || !now) { closeMenus(); return false; }
+        if (!now) { closeMenus(); return false; }
         while (now.at > 1) { await step('ArrowLeft'); const next = parse(); if (!next || next.at === now.at) break; now = next; }
         const names = [now.name];
         while (names.length < now.of) { await step('ArrowRight'); const next = parse(); if (!next) break; names.push(next.name); }

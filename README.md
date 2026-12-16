@@ -63,14 +63,14 @@ The **Model** dropdown picks who writes the summary: Claude (Anthropic), Gemini 
 
 | Route | Model | Effort |
 |---|---|---|
-| Code, Herdr, Rex | `--model` / `--effort` (Claude Code), `-m` / `-c model_reasoning_effort` (Codex), `--model` / `--effort` (Antigravity; `-m` only for the Gemini CLI) | same |
+| Code, Herdr, Rex | `--model` / `--effort` (Claude Code), `-m` / `-c model_reasoning_effort` (Codex), `--model` / `--effort` (Antigravity); the Gemini CLI keeps the model set in its own settings | same, except the Gemini CLI, which has no effort setting |
 | Web | claude.ai: `?model=` in the link; chatgpt.com and gemini.google.com: picked in the site's own model menu before the transcript is sent | claude.ai: its Effort menu; chatgpt.com: its Power slider; gemini.google.com has no effort setting |
 | App | Claude app: `model=` in its `claude://` link; Codex app: `model` in `~/.yt-summary/.codex/config.toml`, which Codex reads because `install.py` marks that one folder trusted in `~/.codex/config.toml` | Claude app: its own menu only; Codex app: `model_reasoning_effort` in the same file |
 | Editors, T3 Code | their own model menu | their own effort menu |
 
 The lists come from the tools themselves when the helper finds them: Codex's `~/.codex/models_cache.json` and `agy models` (cached for a day). Claude uses the aliases Claude Code knows (Fable, Opus, Sonnet, Haiku), and the Claude app link gets the full id claude.ai's own menu last showed. A website or app keeps the model you pick there for your next chat too, as it would if you picked it by hand.
 
-With both left at **Default**, the line shows what each tool is set to: the model in Claude Code (`model` in `~/.claude/settings.json`, or `ANTHROPIC_MODEL`; effort from `effortLevel` or `CLAUDE_CODE_EFFORT_LEVEL`), in Codex (`model` and `model_reasoning_effort` in `~/.codex/config.toml`), or in the Gemini CLI settings. Antigravity keeps no readable setting, so the popup shows the model its log says it last used. Web, App and T3 Code use whatever is picked on the site or in the app.
+With both left at **Default**, the line shows what each tool is set to: the model in Claude Code (`model` in `~/.claude/settings.json`, or `ANTHROPIC_MODEL`; effort from `effortLevel` or `CLAUDE_CODE_EFFORT_LEVEL`), in Codex (`model` and `model_reasoning_effort` in `~/.codex/config.toml`), or in the Gemini CLI settings. Antigravity keeps no readable setting; its default is the first model `agy models` lists, which the popup shows (or, before that list is first fetched, the model Antigravity's log says it last used). Web, App and T3 Code use whatever is picked on the site or in the app.
 
 | Model | Web | App | Code / CLI, Herdr and Rex | IDE |
 |---|---|---|---|---|

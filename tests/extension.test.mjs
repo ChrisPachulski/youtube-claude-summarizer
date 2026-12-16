@@ -981,3 +981,33 @@ test('the popup offers Version and Effort for the chosen model and stores them p
   await popup.pickModel('codex');
   assert.equal(version.value, '');
 });
+
+
+test('Default names the tool setting only where the route runs it, and the Gemini CLI keeps its own model', async () => {
+  const r = await import('../extension/routes.js');
+  const found = { ok: true, host_version: '1.7.0', models: {}, clis: { gemini: { name: 'Gemini CLI', exe: 'gemini' } }, editors: [{ id: 't3code', name: 'T3 Code', kind: 't3code', claude: true, codex: true }, { id: 'vscode', name: 'VS Code', kind: 'vscode', claude: true, codex: true }] };
+  assert.deepEqual(['terminal', 'herdr', 'rex', 'browser', 'app', 'ide:vscode', 'ide:t3code'].map((route) => r.readsToolSettings('claude', route, found)), [true, true, true, false, false, true, false]);
+  assert.equal(r.readsToolSettings('codex', 'app', found), true);
+  assert.equal(r.modelNote('gemini', 'terminal', found, { model: 'gemini-4-neon' }), "Model: Gemini CLI's default (the Gemini CLI runs the model set in its own settings)");
+  chrome._native = () => ({ ...CHOICE_HOST, models: { claude: { id: 'fable', effort: 'high', source: 'Claude Code settings' } } });
+  await chrome.storage.local.set({ route: 'browser' });
+  const popup = await openPopup();
+  assert.equal(document.getElementById('version-select').options[0].textContent, 'Default');
+  await popup.pick('terminal');
+  assert.equal(document.getElementById('version-select').options[0].textContent, 'Default (Fable)');
+  assert.equal(document.getElementById('effort-select').options[0].textContent, 'Default (High)');
+});
+
+test('the popup asks the helper to refresh slow model lists, a summary never does', async () => {
+  const seen = [];
+  chrome._native = (m) => { seen.push(m); return m.type === 'detect' ? CHOICE_HOST : { ok: true, route: 'terminal', terminal: 'Terminal', message: 'ok' }; };
+  await send({ type: 'detect' });
+  await send({ type: 'summarize', tabId: 1, bullets: 5, provider: 'claude', route: 'terminal' });
+  assert.deepEqual(seen.filter((m) => m.type === 'detect').map((m) => Boolean(m.refresh)), [true, false]);
+});
+
+test('the Codex app status carries the helper message, including a trust warning', async () => {
+  chrome._native = (m) => (m.type === 'detect' ? CHOICE_HOST : { ok: true, route: 'app', message: 'Codex app opened. Codex ignores the chosen model and effort until it trusts the folder.' });
+  await send({ type: 'summarize', tabId: 1, bullets: 5, provider: 'codex', route: 'app' });
+  assert.match(chrome._notifications.at(-1).message, /ignores the chosen model and effort/);
+});

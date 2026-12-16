@@ -1043,6 +1043,14 @@ def test_models_take_antigravitys_last_used_model_from_its_newest_log(host, tmp_
     assert host.configured_models({}, {"gemini": {"exe": "agy"}}, tmp_path)["gemini"] == {"id": "Gemini 4 Neon (High)", "effort": None, "source": "last used in Antigravity"}
 
 
+def test_models_name_antigravitys_default_from_its_model_list_once_fetched(host, tmp_path):
+    logs = tmp_path / ".gemini" / "antigravity-cli" / "log"
+    logs.mkdir(parents=True)
+    (logs / "cli.log").write_text('Propagating selected model override to backend: label="Gemini 4 Neon (Low)"\n')
+    host.agy_catalog_path().write_text(json.dumps({"fetched": 1, "models": [{"id": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"}]}))
+    assert host.configured_models({}, {"gemini": {"exe": "agy"}}, tmp_path)["gemini"] == {"id": "Gemini 4 Neon (High)", "effort": None, "source": "Antigravity's default"}
+
+
 def test_models_are_none_when_nothing_is_set(host, tmp_path):
     assert host.configured_models({}, {"gemini": {"exe": "agy"}}, tmp_path) == {"claude": None, "codex": None, "gemini": None}
 
@@ -1067,7 +1075,7 @@ def test_choice_args_per_cli_go_before_the_clis_own_arguments(host):
     assert host.choice_args("agy", "gemini-4-neon", "high", {"gemini-4-neon-high"}) == ["--model", "gemini-4-neon-high"]
     assert host.choice_args("agy", "gemini-4-neon", "max", {"gemini-4-neon-high"}) == ["--model", "gemini-4-neon", "--effort", "max"]
     assert host.choice_args("agy", None, "low") == ["--effort", "low"]
-    assert host.choice_args("gemini", "gemini-4-neon", "high") == ["-m", "gemini-4-neon"]
+    assert host.choice_args("gemini", "gemini-4-neon", "high") == []
     assert host.choice_args("claude", None, None) == []
     cli = {"exe": "agy", "args": ["-i"], "path": "/bin/agy"}
     assert host.with_choice(cli, "gemini-4-carbon", "low", {"gemini-4-carbon-low"})["args"] == ["--model", "gemini-4-carbon-low", "-i"]
@@ -1118,6 +1126,8 @@ def test_codex_trust_is_read_for_the_exact_folder_only(host, tmp_path):
     assert host.codex_trusts(folder, {}, tmp_path) is False
     config.write_text(config.read_text() + f'\n[projects."{folder}"]\ntrust_level = "trusted"\n')
     assert host.codex_trusts(folder, {}, tmp_path) is True
+    config.write_text(f"[projects.'{folder}']\ntrust_level = \"trusted\"\n")
+    assert host.codex_trusts(folder, {}, tmp_path) is True
 
 
 def test_summarize_puts_the_choice_on_the_cli_and_clears_an_old_codex_app_choice(host, tmp_path, monkeypatch):
@@ -1145,3 +1155,12 @@ def test_models_report_the_default_effort_too(host, tmp_path):
     models = host.configured_models({"CLAUDE_CODE_EFFORT_LEVEL": "low"}, {}, tmp_path)
     assert models["claude"] == {"id": None, "effort": "low", "source": "Claude Code settings"}
     assert models["codex"] == {"id": "gpt-6.3-astra", "effort": "max", "source": "Codex config"}
+
+
+def test_detect_fetches_the_agy_list_only_when_asked(host, tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(host, "detect", lambda config, refresh_catalog=False: seen.append(refresh_catalog) or {"ok": True, "env": {}})
+    monkeypatch.setattr(host, "sweep", lambda *a: None)
+    host.handle({"type": "detect"}, {})
+    host.handle({"type": "detect", "refresh": True}, {})
+    assert seen == [False, True]

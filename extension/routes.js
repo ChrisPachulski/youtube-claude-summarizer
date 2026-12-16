@@ -264,8 +264,15 @@ export function choiceReach(provider, route, found) {
     }
     return { model: true, effort: 'the Claude app takes effort only from its own menu' };
   }
-  if (provider === 'gemini' && cliOf(found, provider)?.exe === 'gemini') return { model: true, effort: 'the Gemini CLI has no effort setting' };
+  if (provider === 'gemini' && cliOf(found, provider)?.exe === 'gemini') return { model: 'the Gemini CLI runs the model set in its own settings', effort: 'the Gemini CLI has no effort setting' };
   return { model: true, effort: true };
+}
+
+// Routes that run what the tool's own settings say when Version and Effort stay at Default.
+export function readsToolSettings(provider, route, found) {
+  if (['terminal', 'herdr', 'rex'].includes(route)) return true;
+  if (route === 'app') return provider === 'codex';
+  return editorsOf(found).find((e) => editorRoute(e) === route)?.kind === 'vscode';
 }
 
 // What a route runs when the popup leaves model and effort at Default.

@@ -163,3 +163,5 @@ def test_codex_trust_respects_an_entry_the_owner_already_has(lib, tmp_path):
     config.write_text(f'[projects."{folder}"]\ntrust_level = "untrusted"\n')
     assert lib.trust_codex_folder(config, folder) is None
     assert "untrusted" in config.read_text()
+    config.write_text(f"[projects.'{folder}']\ntrust_level = \"trusted\"\n")
+    assert lib.trust_codex_folder(config, folder) is None

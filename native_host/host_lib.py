@@ -367,8 +367,12 @@ def configured_models(env: dict, clis: dict, home: Path | None = None) -> dict[s
     codex = {"id": codex_id, "effort": codex_effort, "source": "Codex config"} if codex_id or codex_effort else None
     gemini_model = None
     if ((clis or {}).get("gemini") or {}).get("exe") == "agy":
+        # A run with --model does not change Antigravity's default, which is the first model `agy models` lists;
+        # the log's last-used model stands in only before that list has been fetched once.
+        listed = (read_json_file(agy_catalog_path()).get("models") or [None])[0]
         last = agy_last_model(home)
-        gemini_model = {"id": last, "effort": None, "source": "last used in Antigravity"} if last else None
+        gemini_model = ({"id": listed["name"], "effort": None, "source": "Antigravity's default"} if isinstance(listed, dict) and listed.get("name")
+                        else {"id": last, "effort": None, "source": "last used in Antigravity"} if last else None)
     else:
         chosen = env.get("GEMINI_MODEL") or (read_json_file(home / ".gemini" / "settings.json").get("model") or {})
         chosen = chosen.get("name") if isinstance(chosen, dict) else chosen
@@ -385,6 +389,7 @@ MODEL_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")      # an id
 AGY_MODEL_ROW = re.compile(r"^([a-z0-9][a-z0-9._-]*)\t(.+)$")
 GEMINI_FAMILY_ID = re.compile(r"^(gemini-[0-9.]+-[a-z]+)-(none|low|medium|high|xhigh|max)$")
 CATALOG_MAX_AGE_SECONDS = 24 * 3600
+AGY_MODELS_TIMEOUT_SECONDS = 8                                     # well inside the extension's 20 s detect timeout
 CODEX_PROJECT_HEADER = "# Written by YouTube summary: the model and effort picked in its popup for the Codex app."
 
 
@@ -432,7 +437,7 @@ def agy_models(agy: str | None, env: dict, now_epoch: float, refresh: bool = Tru
     if not agy or not refresh:
         return cached.get("models") or []
     try:
-        out = subprocess.run([agy, "models"], capture_output=True, text=True, timeout=20, env=env, stdin=subprocess.DEVNULL, check=False)
+        out = subprocess.run([agy, "models"], capture_output=True, text=True, timeout=AGY_MODELS_TIMEOUT_SECONDS, env=env, stdin=subprocess.DEVNULL, check=False)
     except (OSError, subprocess.SubprocessError):
         return cached.get("models") or []
     models = [{"id": m.group(1), "name": m.group(2).strip()} for m in map(AGY_MODEL_ROW.match, out.stdout.splitlines()) if m]
@@ -466,9 +471,7 @@ def choice_args(exe: str, model: str | None, effort: str | None, agy_ids: set[st
         if combined and combined in (agy_ids or set()):
             return ["--model", combined]
         return [*(["--model", model] if model else []), *(["--effort", effort] if effort else [])]
-    if exe == "gemini":
-        return ["-m", model] if model else []
-    return []
+    return []                                                          # the Gemini CLI names models its own way; its settings decide
 
 
 def with_choice(cli: dict, model: str | None, effort: str | None, agy_ids: set[str] | None = None) -> dict:
@@ -484,7 +487,8 @@ def codex_trusts(folder: Path, env: dict, home: Path | None = None) -> bool:
         return False
     keys = {str(folder), str(folder.resolve()) if folder.exists() else str(folder)}
     for key in keys:
-        block = re.search(r'^\[projects\."' + re.escape(key.replace("\\", "\\\\")) + r'"\]\s*\n((?:(?!\[).*\n?)*)', text, re.M)
+        quoted = (r'"' + re.escape(key.replace("\\", "\\\\")) + r'"', r"'" + re.escape(key) + r"'")   # basic or literal TOML string
+        block = re.search(r'^\[projects\.(?:' + "|".join(quoted) + r')\]\s*\n((?:(?!\[).*\n?)*)', text, re.M)
         if block and re.search(r'^\s*trust_level\s*=\s*"trusted"', block.group(1), re.M):
             return True
     return False
@@ -1148,7 +1152,7 @@ def summarize(message: dict, config: dict, now: dt.datetime) -> dict:
 def handle(message: dict, config: dict) -> dict:
     kind = message.get("type")
     if kind == "detect":
-        found = detect(config, refresh_catalog=True)
+        found = detect(config, refresh_catalog=bool(message.get("refresh")))
         sweep(found, time.time())
         return public_detection(found)
     if kind == "summarize":

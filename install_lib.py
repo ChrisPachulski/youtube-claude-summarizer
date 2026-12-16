@@ -188,7 +188,8 @@ def trust_codex_folder(config: Path, folder: Path) -> str | None:
         text = ""
     except OSError:
         return None
-    if header in text:
+    literal = f"[projects.'{folder}']"                                  # the same key as a TOML literal string
+    if header in text or literal in text:
         return None                                                    # trusted already, or the owner decided otherwise
     config.parent.mkdir(parents=True, exist_ok=True)
     with config.open("a", encoding="utf-8") as stream:

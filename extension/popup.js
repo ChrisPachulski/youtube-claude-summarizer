@@ -1,5 +1,5 @@
 import { CUSTOM, CUSTOM_PROMPT_MAX, DEFAULT_BULLETS, defaultCustomPrompt, isLength } from './prompt.js';
-import { availableRoutes, choiceKeys, cleanChoice, DEFAULT_PROVIDER, EFFORT_NAMES, editorUnavailable, effortChoices, isProvider, modelChoices, modelName, modelNote, OPTION_NAMES, pickRoute, routeKey, routeLabels, routeOrder, UNAVAILABLE } from './routes.js';
+import { availableRoutes, choiceKeys, cleanChoice, readsToolSettings, DEFAULT_PROVIDER, EFFORT_NAMES, editorUnavailable, effortChoices, isProvider, modelChoices, modelName, modelNote, OPTION_NAMES, pickRoute, routeKey, routeLabels, routeOrder, UNAVAILABLE } from './routes.js';
 
 const YT_VIDEO_URL = /^https:\/\/(www|m)\.youtube\.com\/(watch\?|shorts\/|live\/)/;
 const SAVE_DELAY_MS = 300;
@@ -75,8 +75,9 @@ function option(value, text) {
   return o;
 }
 
-// "Default (Fable)" names what Default runs when the helper knows it.
+// "Default (Fable)" names what Default runs when the helper knows it and the route runs the tool's settings.
 function defaultLabel(kind) {
+  if (!readsToolSettings(provider, route, detection?.detect)) return 'Default';
   const set = detection?.detect?.models?.[provider];
   const value = kind === 'model' ? (set?.id && modelName(set.id)) : (set?.effort && (EFFORT_NAMES[set.effort] || set.effort));
   return value ? `Default (${value})` : 'Default';
@@ -173,6 +174,7 @@ els.routeSelect.addEventListener('change', async () => {
   if (els.routeSelect.selectedOptions[0]?.disabled) { showRoute(route); return; }
   route = els.routeSelect.value;
   if (detection) detection.preferences = { ...detection.preferences, [provider]: route };
+  showChoices();
   showRoute(route);
   await chrome.storage.local.set({ [routeKey(provider)]: route });
 });

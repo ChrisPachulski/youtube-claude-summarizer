@@ -84,14 +84,15 @@ async function storedChoices(requested) {
   return { provider, preferences, picked, claudeSeen: stored.claudeSeen || {}, forceRoute: stored.forceRoute };
 }
 
-async function detectRoute(requestedProvider) {
+// refresh: the popup asks the helper to re-read slow model lists (agy models); a summary never waits on that.
+async function detectRoute(requestedProvider, refresh = false) {
   const { provider, preferences, picked, claudeSeen, forceRoute } = await storedChoices(requestedProvider);
   const preference = preferences[provider];
   const finish = (r) => ({ ...r, provider, preferences, preference, claudeSeen, choices: Object.fromEntries(PROVIDERS.map((p) => [p, cleanChoice(p, r.detect, picked[p])])), labels: routeLabels(provider, r.detect), available: availableRoutes(r.detect, provider), chosen: pickRoute(availableRoutes(r.detect, provider), preference) });
   // Developer override, see README.
   if (forceRoute === 'browser') return finish({ route: 'browser', detect: null, host: false, error: 'forced to the website by forceRoute' });
   try {
-    const found = await nativeRequest({ type: 'detect' }, DETECT_TIMEOUT_MS);
+    const found = await nativeRequest(refresh ? { type: 'detect', refresh: true } : { type: 'detect' }, DETECT_TIMEOUT_MS);
     return finish({ route: 'browser', host: true, detect: found, helperOutdated: olderVersion(found?.host_version, MIN_HOST_VERSION) });
   } catch (err) {
     return finish({ route: 'browser', detect: null, host: false, error: err.message });
@@ -300,7 +301,7 @@ async function summarizeTab(tab, options = {}) {
       progress(`Opening ${labels.app}...`);
       const reply = await openCodexApp(video, length, customPrompt, choice).catch((err) => ({ ok: false, message: err.message }));
       if (reply.ok) {
-        done(`Codex app opened for the ${what} summary of "${video.title}": the prompt is filled in. Press Enter there to send it.`);
+        done(`Codex app opened for the ${what} summary of "${video.title}": ${reply.message || 'the prompt is filled in. Press Enter there to send it.'}`);
         return { ok: true, route: 'app', provider, ...reply };
       }
       fallbackReason = `${APP_NAMES.codex} failed: ${reply.message}`;
@@ -399,7 +400,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   };
   switch (message?.type) {
     case 'detect':
-      return reply(detectRoute(message.provider).then((r) => ({ ...r, label: r.labels[r.chosen] })));
+      return reply(detectRoute(message.provider, true).then((r) => ({ ...r, label: r.labels[r.chosen] })));
     case 'summarize':
       return reply(chrome.tabs.get(message.tabId).then((tab) => summarizeTab(tab, { bullets: message.bullets, customPrompt: message.customPrompt, provider: message.provider, route: message.route })));
     case 'claude-models':
