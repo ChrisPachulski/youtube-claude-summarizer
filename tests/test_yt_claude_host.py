@@ -7,7 +7,7 @@ import json
 import struct
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -108,7 +108,7 @@ def test_write_transcript_names_file_by_time_and_video(host, tmp_path):
 
 
 def test_posix_launcher_quotes_paths_with_spaces(host):
-    script = host.posix_launcher("/Users/a b/claude", Path("/Users/a b/.yt"), "Summarize it")
+    script = host.posix_launcher("/Users/a b/claude", PurePosixPath("/Users/a b/.yt"), "Summarize it")
     assert "cd '/Users/a b/.yt' || exit 1" in script
     assert "'/Users/a b/claude' 'Summarize it'" in script
 
@@ -820,7 +820,7 @@ def test_mac_terminal_route_runs_codex_and_names_it(host, tmp_path, monkeypatch,
 
 
 def test_codex_app_link_fills_the_prompt_and_the_workspace(host):
-    url = host.codex_app_link("Summarize /h/t a.md & go", Path("/h/.yt"))
+    url = host.codex_app_link("Summarize /h/t a.md & go", PurePosixPath("/h/.yt"))
     assert url == "codex://new?prompt=Summarize%20%2Fh%2Ft%20a.md%20%26%20go&path=%2Fh%2F.yt"
 
 

@@ -4,7 +4,7 @@ import importlib
 import json
 import sys
 import types
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -44,7 +44,7 @@ def test_host_name_matches_extension_and_host(lib):
 
 @pytest.mark.parametrize("windows", [True, False])
 def test_wrapper_runs_host_with_absolute_python(lib, windows):
-    text = lib.wrapper_text("/py/python3", Path("/h/yt_claude_host.py"), windows)
+    text = lib.wrapper_text("/py/python3", PurePosixPath("/h/yt_claude_host.py"), windows)  # same text on every OS
     if windows:
         assert text == '@echo off\r\n"/py/python3" -u "/h/yt_claude_host.py" %*\r\n'
     else:

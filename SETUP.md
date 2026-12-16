@@ -5,7 +5,7 @@ This guide is for an AI agent such as Claude Code that is installing this extens
 ## 1. Ask the person two things (you)
 
 1. **Which browser?** Supported: Google Chrome, Brave, Microsoft Edge, Chromium and Vivaldi on all three systems, and Arc on macOS. Another Chromium browser (Opera, Arc on Windows, and so on) can always use the **Web** choice. On macOS and Linux it may also reach the helper if you register its user-data folder (step 4), but that is untested. **Firefox and Safari are not supported.** The extension uses Chromium-only APIs (Manifest V3, native messaging, offscreen documents). If they use one of those, tell them so and stop.
-2. **Where should summaries open?** This decides what else to install (step 3). Any of these works, and **Web** needs nothing extra:
+2. **Which model, and where should summaries open?** Claude is the default; Gemini and Codex are the other choices in the popup's **Model** dropdown. This decides what else to install (step 3). Any of these works, and **Web** needs nothing extra. For Claude:
 
 | Choice in the popup | Needs on this machine |
 |---|---|
@@ -14,6 +14,8 @@ This guide is for an AI agent such as Claude Code that is installing this extens
 | Code (terminal) | the Claude Code CLI (`claude`) |
 | Herdr | the Claude Code CLI and a running Herdr server |
 | IDE (VS Code, Cursor…) | VS Code, Cursor, Windsurf, VS Code Insiders or VSCodium, with Anthropic's Claude Code extension |
+
+For Gemini: **Web (gemini.google.com)** needs nothing; **CLI (terminal)** and **Herdr** need the Antigravity CLI (`agy`) or the Gemini CLI (`gemini`); there is no App or IDE choice. For Codex: **Web (chatgpt.com)** needs nothing; **App (Codex desktop)** needs the Codex desktop app (on macOS it is the ChatGPT app with Codex); **CLI (terminal)** and **Herdr** need the Codex CLI (`codex`); there is no IDE choice.
 
 ## 2. Check the basics (you)
 
@@ -27,6 +29,9 @@ This guide is for an AI agent such as Claude Code that is installing this extens
 - **Code or Herdr**: install the Claude Code CLI using Anthropic's current instructions at https://code.claude.com/docs/en/setup. Then check that `claude --version` works in a new terminal. Herdr is a separate tool; only set it up if the person already uses it.
 - **IDE**: with VS Code installed, run `code --install-extension anthropic.claude-code`. On macOS, if `code` is not on the PATH, use `"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"`. For Cursor, Windsurf or VSCodium, install Anthropic's Claude Code extension from that editor's extensions view. The person must sign in to Claude in the editor once.
 - **App**: the person installs the Claude desktop app from https://claude.ai/download and signs in.
+- **Gemini CLI choices**: install the Antigravity CLI with Google's instructions at https://antigravity.google/docs/cli/install, then check `agy --version` in a new terminal; the person signs in once with `agy login`. The Gemini CLI (`gemini`) works too when `agy` is absent.
+- **Codex CLI choices**: install the Codex CLI with OpenAI's instructions at https://developers.openai.com/codex/cli, then check `codex --version`; the person signs in once with `codex login`.
+- **Codex App**: the person installs the Codex desktop app from https://developers.openai.com/codex/app and signs in.
 
 ## 4. Clone the repo and register the helper (you)
 
@@ -39,7 +44,7 @@ python3 install.py        # macOS / Linux
 py install.py             # Windows
 ```
 
-Run it from a terminal where `claude` (and `herdr`, if used) already work: `install.py` records where they are. It copies the helper into `~/.yt-summary/host` (`%USERPROFILE%\.yt-summary\host` on Windows) and registers it with every supported browser it finds:
+Run it from a terminal where the CLIs the person uses (`claude`, `agy` or `gemini`, `codex`, `herdr`) already work: `install.py` records where they are. It copies the helper into `~/.yt-summary/host` (`%USERPROFILE%\.yt-summary\host` on Windows), first moving a `~/.yt-claude-summary` folder left by an older install to that name, and registers it with every supported browser it finds:
 
 - **macOS**: a manifest file in each browser's `NativeMessagingHosts` folder under `~/Library/Application Support` (Chrome, Chrome Beta, Chrome Canary, Chromium, Brave, Brave Beta, Edge, Vivaldi, Arc).
 - **Linux**: the same, under `~/.config` (or `$XDG_CONFIG_HOME`) (Chrome, Chrome Beta, Chrome unstable, Chromium, Brave, Brave Beta, Edge, Vivaldi).

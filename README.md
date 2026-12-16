@@ -11,12 +11,13 @@
 
 Someone sends you a forty-minute video. You do not have forty minutes, and you are not sure you should believe it.
 
-YouTube to Claude Summary is a Chromium browser extension that reads the video's captions, hands them to Claude, and gets back 5 or 10 bullets that follow the creator's argument. Each bullet ends in a fact-check verdict. Prefer your own questions? A custom prompt replaces the instructions, verdicts included. You choose where Claude opens: claude.ai, the desktop app, a terminal, a Herdr tab, or your editor.
+YouTube to Claude Summary is a Chromium browser extension that reads the video's captions, hands them to Claude (or Gemini, or Codex), and gets back 5 or 10 bullets that follow the creator's argument. Each bullet ends in a fact-check verdict. Prefer your own questions? A custom prompt replaces the instructions, verdicts included. You choose the model, Claude by default, and where it opens: the website, the desktop app, a terminal, a Herdr tab, or your editor.
 
 ## Features
 
 - **A point of view, not a fact dump.** Bullet 1 is the creator's point and why they made the video. Each later bullet says what it does for that point. The last says what they want you to take away or do.
 - **A verdict on every bullet.** `[Accurate: source]`, `[Inaccurate: what is true, source]`, `[Disputed: the disagreement, source]`, `[Unverified]` or `[No claim]`, plus a last line that says whether Claude searched the web or answered from memory.
+- **Three models.** Claude is the default. **Gemini** runs through the Antigravity CLI (`agy`, or the Gemini CLI) or gemini.google.com. **Codex** runs through the Codex CLI, the Codex desktop app or chatgpt.com. Each model remembers its own "Opens in" choice.
 - **Five places to open it.** claude.ai, the Claude desktop app, Claude Code in a terminal, a Herdr tab (Herdr is a separate terminal tool; skip it if you do not use it), or the Claude Code extension in VS Code, Cursor, Windsurf, VS Code Insiders or VSCodium.
 - **Your prompt, if you want it.** **Custom** swaps your own instructions in wherever it opens.
 - **One shortcut.** **Alt+Shift+Y** summarizes the current video with the last choices you made in the popup.
@@ -33,9 +34,9 @@ cd youtube-claude-summarizer
 python3 install.py        # Windows: py install.py
 ```
 
-1. **Register the helper** with the command above, from a terminal where `claude` and `herdr` work. The helper is a small Python program that lets the browser see which of them exist. It needs Python 3.9 or newer. Only using the **Web** choice (claude.ai)? Skip this step.
+1. **Register the helper** with the command above, from a terminal where the CLIs you use work (`claude`, `agy` or `gemini`, `codex`, `herdr`). The helper is a small Python program that lets the browser see which of them exist. It needs Python 3.9 or newer. Only using the **Web** choice? Skip this step.
 2. **Load the extension.** Open `chrome://extensions` (`brave://extensions` in Brave), turn on **Developer mode**, click **Load unpacked**, pick the `extension` folder, then restart the browser once.
-3. **Summarize.** Open a YouTube video, click the extension icon, pick **5**, **10** or **Custom**, pick where it opens, click **Summarize**.
+3. **Summarize.** Open a YouTube video, click the extension icon, pick **5**, **10** or **Custom**, pick the model and where it opens, click **Summarize**.
 
 <p align="center"><img src=".github/assets/popup.png" width="320" alt="The extension popup: 10 bullets selected, Opens in set to Code (terminal), a Summarize button and the Alt+Shift+Y shortcut"></p>
 <!-- popup.png: a real render of extension/popup.html, popup.css and popup.js in headless Brave at 2x, with the chrome.* APIs stubbed (helper found; Herdr not running; sample tab title). Choices this machine cannot use show as "unavailable" inside the open dropdown, which a headless render cannot draw. -->
@@ -53,6 +54,18 @@ Checked with web search.
 ```
 
 The full install (macOS loader script, Linux flag file, the Claude Code trust prompt) is under [Reference](#reference).
+
+## Models
+
+The **Model** dropdown picks who writes the summary. Claude is the default; the choice is remembered, and so is each model's own "Opens in" choice.
+
+| Model | Web | App | Code / CLI and Herdr | IDE |
+|---|---|---|---|---|
+| **Claude** | claude.ai | Claude desktop app | Claude Code (`claude`) | Claude Code extension |
+| **Gemini** | gemini.google.com | none | Antigravity CLI (`agy -i`), else Gemini CLI (`gemini -i`) | none |
+| **Codex** | chatgpt.com | Codex desktop app (`codex://new`, prompt filled in, press Enter) | Codex CLI (`codex`) | none: Codex's editor extension has no link that fills in a prompt |
+
+The CLIs, the Codex app and Herdr get a prompt that points at the transcript file the helper saved, so a long video never has to fit in a link. The rest of this page describes Claude's doors; the others work the same way.
 
 ## Opens in
 
@@ -81,8 +94,8 @@ graph TD
     bg["background.js"]:::step
     helper{{"native_host detect"}}:::helper
     pick{"Stored choice usable?"}:::decision
-    web["Web: claude.ai/new"]:::route
-    app["App: claude:// link"]:::route
+    web["Web: claude.ai, gemini.google.com or chatgpt.com"]:::route
+    app["App: claude:// or codex:// link"]:::route
     file[("transcripts/date_time_videoId.md")]:::store
     code["Code: terminal window"]:::route
     herdr["Herdr: tab in YouTube summaries"]:::route
@@ -92,7 +105,7 @@ graph TD
     ytjs -->|"transcript text"| bg
     prompt -->|"5, 10 or Custom instructions"| bg
     bg -->|"asks what this machine has"| helper
-    helper -->|"claude, herdr, app, editors found"| pick
+    helper -->|"CLIs, herdr, apps, editors found"| pick
     pick -->|"Web, or choice unusable"| web
     pick -->|"App"| app
     pick -->|"Code, Herdr, IDE"| file
