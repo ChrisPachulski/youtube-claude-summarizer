@@ -1122,9 +1122,10 @@ def test_codex_trust_is_read_for_the_exact_folder_only(host, tmp_path):
     (tmp_path / ".codex").mkdir()
     folder = tmp_path / "data"
     config = tmp_path / ".codex" / "config.toml"
-    config.write_text(f'model = "x"\n\n[projects."{tmp_path}"]\ntrust_level = "trusted"\n')
+    parent_key, folder_key = (str(path).replace("\\", "\\\\") for path in (tmp_path, folder))      # TOML basic strings
+    config.write_text(f'model = "x"\n\n[projects."{parent_key}"]\ntrust_level = "trusted"\n')
     assert host.codex_trusts(folder, {}, tmp_path) is False
-    config.write_text(config.read_text() + f'\n[projects."{folder}"]\ntrust_level = "trusted"\n')
+    config.write_text(config.read_text() + f'\n[projects."{folder_key}"]\ntrust_level = "trusted"\n')
     assert host.codex_trusts(folder, {}, tmp_path) is True
     config.write_text(f"[projects.'{folder}']\ntrust_level = \"trusted\"\n")
     assert host.codex_trusts(folder, {}, tmp_path) is True
