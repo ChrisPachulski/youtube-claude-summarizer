@@ -36,10 +36,15 @@ EXTRA_DIRS = lib.merge_dirs(lib.remembered_dirs(lib.BROWSER_DIRS_FILE), ARGS.bro
 
 if ARGS.uninstall:
     REMOVED = lib.unregister(EXTRA_DIRS)
+    if lib.untrust_codex_folder(lib.codex_config_path(), lib.DATA_DIR):
+        REMOVED.append(f"Codex trust for {lib.DATA_DIR}")
     print("Removed:\n" + ("\n".join(f"  {r}" for r in REMOVED) or "  nothing registered"))
 else:
     TOOLS = lib.find_tools()
     MANIFEST_PATH = lib.install_host_files(TOOLS)
     REGISTERED = lib.register_windows(MANIFEST_PATH) if lib.IS_WINDOWS else lib.register_posix(MANIFEST_PATH, EXTRA_DIRS)
     lib.remember_dirs(lib.BROWSER_DIRS_FILE, EXTRA_DIRS)
+    TRUSTED = lib.trust_codex_folder(lib.codex_config_path(), lib.DATA_DIR) if TOOLS.get("codex_path") or lib.codex_config_path().exists() else None
     lib.report(TOOLS, REGISTERED)
+    if TRUSTED:
+        print(TRUSTED)

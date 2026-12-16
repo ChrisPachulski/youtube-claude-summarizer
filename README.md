@@ -38,8 +38,8 @@ python3 install.py        # Windows: py install.py
 2. **Load the extension.** Open `chrome://extensions` (`brave://extensions` in Brave), turn on **Developer mode**, click **Load unpacked**, pick the `extension` folder, then restart the browser once.
 3. **Summarize.** Open a YouTube video, click the extension icon, pick **5**, **10** or **Custom**, pick the model and where it opens, click **Summarize**.
 
-<p align="center"><img src=".github/assets/popup.png" width="320" alt="The extension popup: 10 bullets selected, Model set to Claude (Anthropic), Opens in set to Code (terminal), the line Model: Opus 5.5 (Claude Code settings), a Summarize button and the Alt+Shift+Y shortcut"></p>
-<!-- popup.png: a real render of extension/popup.html, popup.css and popup.js in Brave at 2x, with the chrome.* APIs stubbed (helper found; Herdr not running; Claude Code set to claude-opus-5-5; sample tab title). Choices this machine cannot use show as "unavailable" inside the open dropdown, which a headless render cannot draw. -->
+<p align="center"><img src=".github/assets/popup.png" width="320" alt="The extension popup: 10 bullets selected, Model set to Claude (Anthropic), Version Sonnet, Effort High, Opens in set to Code (terminal), the line Model: Sonnet · High effort, a Summarize button and the Alt+Shift+Y shortcut"></p>
+<!-- popup.png: a real render of extension/popup.html, popup.css and popup.js in Brave at 2x, with the chrome.* APIs stubbed (helper found; Herdr not running; Sonnet and High picked; sample tab title). Choices this machine cannot use show as "unavailable" inside the open dropdown, which a headless render cannot draw. -->
 
 What comes back, in the shape the default instructions ask for:
 
@@ -59,7 +59,18 @@ The full install (macOS loader script, Linux flag file, the Claude Code trust pr
 
 The **Model** dropdown picks who writes the summary: Claude (Anthropic), Gemini (Google) or Codex (OpenAI). Claude is the default; the choice is remembered, and so is each model's own "Opens in" choice.
 
-Under **Opens in**, the popup names the exact model that choice will run. Code, Herdr, Rex and the editor routes use the model set in Claude Code (`model` in `~/.claude/settings.json`, or `ANTHROPIC_MODEL`), in Codex (`model` in `~/.codex/config.toml`), or in the Gemini CLI settings. Antigravity keeps no readable setting, so the popup shows the model its log says it last used. Web, App and T3 Code use whatever is picked on the site or in the app.
+**Version** and **Effort** pick the exact model and how hard it thinks; **Default** leaves both to the tool. Each model remembers its own pair. The line under **Opens in** says what that choice will run, and names any part a route cannot take:
+
+| Route | Model | Effort |
+|---|---|---|
+| Code, Herdr, Rex | `--model` / `--effort` (Claude Code), `-m` / `-c model_reasoning_effort` (Codex), `--model` / `--effort` (Antigravity; `-m` only for the Gemini CLI) | same |
+| Web | claude.ai: `?model=` in the link; chatgpt.com and gemini.google.com: picked in the site's own model menu before the transcript is sent | claude.ai: its Effort menu; chatgpt.com: its Power slider; gemini.google.com has no effort setting |
+| App | Claude app: `model=` in its `claude://` link; Codex app: `model` in `~/.yt-summary/.codex/config.toml`, which Codex reads because `install.py` marks that one folder trusted in `~/.codex/config.toml` | Claude app: its own menu only; Codex app: `model_reasoning_effort` in the same file |
+| Editors, T3 Code | their own model menu | their own effort menu |
+
+The lists come from the tools themselves when the helper finds them: Codex's `~/.codex/models_cache.json` and `agy models` (cached for a day). Claude uses the aliases Claude Code knows (Fable, Opus, Sonnet, Haiku), and the Claude app link gets the full id claude.ai's own menu last showed. A website or app keeps the model you pick there for your next chat too, as it would if you picked it by hand.
+
+With both left at **Default**, the line shows what each tool is set to: the model in Claude Code (`model` in `~/.claude/settings.json`, or `ANTHROPIC_MODEL`; effort from `effortLevel` or `CLAUDE_CODE_EFFORT_LEVEL`), in Codex (`model` and `model_reasoning_effort` in `~/.codex/config.toml`), or in the Gemini CLI settings. Antigravity keeps no readable setting, so the popup shows the model its log says it last used. Web, App and T3 Code use whatever is picked on the site or in the app.
 
 | Model | Web | App | Code / CLI, Herdr and Rex | IDE |
 |---|---|---|---|---|

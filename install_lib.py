@@ -169,6 +169,47 @@ def unregister(extra: list[str]) -> list[str]:
     return removed
 
 
+def codex_config_path() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"
+
+
+def codex_trust_block(folder: Path) -> tuple[str, str]:
+    key = str(folder).replace("\\", "\\\\")                                # a TOML basic string
+    return f'[projects."{key}"]', 'trust_level = "trusted"'
+
+
+def trust_codex_folder(config: Path, folder: Path) -> str | None:
+    """Mark the data folder trusted in Codex's user config: Codex reads a folder's .codex/config.toml, where the
+    helper writes the model and effort picked for the Codex app, only for a folder trusted by its exact path."""
+    header, line = codex_trust_block(folder)
+    try:
+        text = config.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        text = ""
+    except OSError:
+        return None
+    if header in text:
+        return None                                                    # trusted already, or the owner decided otherwise
+    config.parent.mkdir(parents=True, exist_ok=True)
+    with config.open("a", encoding="utf-8") as stream:
+        stream.write(("\n" if text and not text.endswith("\n") else "") + f"\n{header}\n{line}\n")
+    return f"Codex now trusts {folder}, so the Codex app runs the model and effort picked in the popup."
+
+
+def untrust_codex_folder(config: Path, folder: Path) -> bool:
+    """Remove the trust entry trust_codex_folder wrote, and only that."""
+    header, line = codex_trust_block(folder)
+    try:
+        text = config.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    block = f"\n{header}\n{line}\n"
+    if block not in text:
+        return False
+    config.write_text(text.replace(block, "\n", 1), encoding="utf-8")
+    return True
+
+
 def report(tools: dict, registered: list[str]) -> None:
     print(f"Host installed in {HOST_DIR}")
     print(f"  claude: {tools['claude_path'] or 'NOT FOUND (Code and Herdr are unavailable; Web, App and IDE still work)'}")

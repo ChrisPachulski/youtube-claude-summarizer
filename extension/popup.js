@@ -1,5 +1,5 @@
 import { CUSTOM, CUSTOM_PROMPT_MAX, DEFAULT_BULLETS, defaultCustomPrompt, isLength } from './prompt.js';
-import { availableRoutes, DEFAULT_PROVIDER, editorUnavailable, isProvider, modelNote, OPTION_NAMES, pickRoute, routeKey, routeLabels, routeOrder, UNAVAILABLE } from './routes.js';
+import { availableRoutes, choiceKeys, cleanChoice, DEFAULT_PROVIDER, EFFORT_NAMES, editorUnavailable, effortChoices, isProvider, modelChoices, modelName, modelNote, OPTION_NAMES, pickRoute, routeKey, routeLabels, routeOrder, UNAVAILABLE } from './routes.js';
 
 const YT_VIDEO_URL = /^https:\/\/(www|m)\.youtube\.com\/(watch\?|shorts\/|live\/)/;
 const SAVE_DELAY_MS = 300;
@@ -18,6 +18,8 @@ const els = {
   lengthButtons: [...document.querySelectorAll('[data-bullets]')],
   routeSelect: document.getElementById('route-select'),
   providerSelect: document.getElementById('provider-select'),
+  versionSelect: document.getElementById('version-select'),
+  effortSelect: document.getElementById('effort-select'),
 };
 
 let currentTab = null;
@@ -57,7 +59,45 @@ function showRoute(value) {
   } else {
     els.route.textContent = routeLabels(provider, detection?.detect)[value] || '';
   }
-  els.model.textContent = modelNote(provider, value, detection?.detect);
+  els.model.textContent = modelNote(provider, value, detection?.detect, choice());
+}
+
+// ---- Version and Effort: the model and effort this provider runs, Default leaving it to the tool ----
+
+const choice = () => cleanChoice(provider, detection?.detect, detection?.choices?.[provider]);
+
+function option(value, text) {
+  const o = document.createElement('option');
+  o.value = value;
+  o.textContent = text;
+  o.disabled = false;
+  o.title = '';
+  return o;
+}
+
+// "Default (Fable)" names what Default runs when the helper knows it.
+function defaultLabel(kind) {
+  const set = detection?.detect?.models?.[provider];
+  const value = kind === 'model' ? (set?.id && modelName(set.id)) : (set?.effort && (EFFORT_NAMES[set.effort] || set.effort));
+  return value ? `Default (${value})` : 'Default';
+}
+
+function showChoices() {
+  const found = detection?.detect;
+  const { model, effort } = choice();
+  els.versionSelect.replaceChildren(option('', defaultLabel('model')), ...modelChoices(provider, found).map((m) => option(m.id, m.name)));
+  els.versionSelect.value = model || '';
+  els.effortSelect.replaceChildren(option('', defaultLabel('effort')), ...effortChoices(provider, found, model).map((e) => option(e, EFFORT_NAMES[e])));
+  els.effortSelect.value = effort || '';
+}
+
+async function saveChoice(next) {
+  const merged = cleanChoice(provider, detection?.detect, { ...choice(), ...next });
+  if (detection) detection.choices = { ...detection.choices, [provider]: merged };
+  const keys = choiceKeys(provider);
+  await chrome.storage.local.set({ [keys.model]: merged.model || '', [keys.effort]: merged.effort || '' });
+  showChoices();
+  showRoute(route);
 }
 
 // The "Opens in" dropdown for the current model: editors ready for it first, then Web, App, Code,
@@ -73,6 +113,7 @@ function showRoutes() {
     return o;
   }));
   route = pickRoute(usable, preference());
+  showChoices();
   showRoute(route);
 }
 
@@ -142,6 +183,9 @@ els.providerSelect.addEventListener('change', async () => {
   showRoutes();
   await chrome.storage.local.set({ provider });
 });
+
+els.versionSelect.addEventListener('change', () => saveChoice({ model: els.versionSelect.value || null }));
+els.effortSelect.addEventListener('change', () => saveChoice({ effort: els.effortSelect.value || null }));
 
 els.customPrompt.addEventListener('input', () => {
   showCount();

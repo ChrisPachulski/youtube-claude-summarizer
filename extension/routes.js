@@ -164,17 +164,135 @@ export function modelName(id) {
   return bare;
 }
 
-// Which model a summary will use on a route, as one line for the popup.
-export function modelNote(provider, route, found) {
-  if (route === 'browser') return `Model: the one picked on ${WEB[provider].site}`;
-  if (route === 'app') return `Model: the one picked in the ${APP_NAMES[provider] || 'app'}`;
+// ---- model and effort picked in the popup ----
+
+export const EFFORT_NAMES = { none: 'None', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' };
+const EFFORT_ORDER = Object.keys(EFFORT_NAMES);
+const FIVE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+// Claude's models by alias. Claude Code takes the alias and so always runs the newest of the family;
+// claude.ai and the Claude app take only a full id, refreshed from claude.ai's own menu when the
+// content script reads it (see claudeFullId).
+export const CLAUDE_MODELS = [
+  { id: 'fable', name: 'Fable', fullId: 'claude-fable-5-2', efforts: FIVE_EFFORTS },
+  { id: 'opus', name: 'Opus', fullId: 'claude-opus-5-5', efforts: FIVE_EFFORTS },
+  { id: 'sonnet', name: 'Sonnet', fullId: 'claude-sonnet-5-5', efforts: FIVE_EFFORTS },
+  { id: 'haiku', name: 'Haiku', fullId: 'claude-haiku-5-5', efforts: FIVE_EFFORTS },
+];
+
+// What the popup offers when the helper has no list of its own (Codex or Antigravity not installed):
+// the models the websites' pickers show.
+const WEB_MODELS = {
+  codex: ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna'].map((id) => ({ id, name: modelName(id), efforts: FIVE_EFFORTS })),
+  gemini: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen'].map((id) => ({ id, name: modelName(id), efforts: ['low', 'medium', 'high', 'xhigh'] })),
+};
+
+export const choiceKeys = (provider) => ({ model: `model_${provider}`, effort: `effort_${provider}` });
+
+export function modelChoices(provider, found) {
+  if (provider === 'claude') return CLAUDE_MODELS;
+  const listed = found?.catalog?.[provider];
+  if (!Array.isArray(listed) || !listed.length) return WEB_MODELS[provider] || [];
+  return listed.map((m) => ({ id: m.id, name: modelName(m.id) || m.name, efforts: (m.efforts || []).filter((e) => EFFORT_ORDER.includes(e)) }));
+}
+
+// The efforts the chosen model takes; with the model left at Default, every effort any listed model takes.
+export function effortChoices(provider, found, modelId) {
+  const models = modelChoices(provider, found);
+  const model = models.find((m) => m.id === modelId);
+  const efforts = model ? model.efforts : EFFORT_ORDER.filter((e) => models.some((m) => m.efforts.includes(e)));
+  return efforts.length ? efforts : FIVE_EFFORTS;
+}
+
+// A stored choice that the current lists no longer offer counts as Default.
+export function cleanChoice(provider, found, stored = {}) {
+  const model = modelChoices(provider, found).some((m) => m.id === stored.model) ? stored.model : null;
+  const effort = effortChoices(provider, found, model).includes(stored.effort) ? stored.effort : null;
+  return { model, effort };
+}
+
+export function claudeFullId(alias, seen = {}) {
+  if (!alias) return null;
+  if (alias.startsWith('claude-')) return alias;
+  return seen?.[alias] || CLAUDE_MODELS.find((m) => m.id === alias)?.fullId || null;
+}
+
+// What a website's picker calls the chosen model and effort, for content/chat.js to find in its menus.
+const SITE_EFFORT_LABELS = { 'claude.ai': { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra', max: 'Max' } };
+export function webChoice(provider, choice = {}, seen = {}) {
+  const site = WEB[provider].site;
+  const model = choice.model || null;
+  const effort = choice.effort || null;
+  let modelLabel = null;
+  if (model && provider === 'claude') modelLabel = CLAUDE_MODELS.find((m) => m.id === model)?.name || modelName(model);
+  else if (model && provider === 'gemini') modelLabel = (model.match(/^gemini-[\d.]+-([a-z]+)/) || [])[1];
+  else if (model) modelLabel = modelName(model);
+  const effortLabel = effort && provider !== 'gemini' ? (SITE_EFFORT_LABELS[site]?.[effort] || EFFORT_NAMES[effort]) : null;
+  return {
+    model,
+    effort: provider === 'gemini' ? null : effort,
+    modelLabel: modelLabel ? modelLabel.charAt(0).toUpperCase() + modelLabel.slice(1) : null,
+    effortLabel,
+    fullId: provider === 'claude' ? claudeFullId(model, seen) : null,
+  };
+}
+
+export const CHOICE_HOST_VERSION = '1.7.0';
+const olderThan = (version, minimum) => {
+  const parts = (v) => String(v || '0').split('.').map((n) => Number(n) || 0);
+  const [a, b] = [parts(version), parts(minimum)];
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) < (b[i] || 0);
+  return false;
+};
+
+// Whether a route runs the chosen model and effort: true, or the reason it cannot.
+export function choiceReach(provider, route, found) {
   const editor = editorsOf(found).find((e) => editorRoute(e) === route);
-  if (editor?.kind === 't3code') return 'Model: the one picked in T3 Code';
-  if (!found?.ok) return '';
-  if (!('models' in found)) return 'Model: run install.py again to see it here';
+  if (route !== 'browser' && !editor && route !== 'ide' && found?.ok && olderThan(found.host_version, CHOICE_HOST_VERSION)) {
+    const old = 'the helper is too old to apply it: run install.py again';
+    return { model: old, effort: old };
+  }
+  if (editor || route === 'ide') {
+    const name = editor?.name || 'the editor';
+    return { model: `${name} uses its own model menu`, effort: `${name} uses its own effort menu` };
+  }
+  if (route === 'browser') return { model: true, effort: provider === 'gemini' ? 'gemini.google.com has no effort setting' : true };
+  if (route === 'app') {
+    if (provider === 'codex') {
+      const reach = found?.codex_trusted ? true : 'Codex reads it once install.py has run again';
+      return { model: reach, effort: reach };
+    }
+    return { model: true, effort: 'the Claude app takes effort only from its own menu' };
+  }
+  if (provider === 'gemini' && cliOf(found, provider)?.exe === 'gemini') return { model: true, effort: 'the Gemini CLI has no effort setting' };
+  return { model: true, effort: true };
+}
+
+// What a route runs when the popup leaves model and effort at Default.
+function defaultText(provider, route, found) {
+  if (route === 'browser') return { model: `the one picked on ${WEB[provider].site}`, effort: '' };
+  if (route === 'app') return { model: `the one picked in the ${APP_NAMES[provider] || 'app'}`, effort: '' };
+  const editor = editorsOf(found).find((e) => editorRoute(e) === route);
+  if (editor?.kind === 't3code') return { model: 'the one picked in T3 Code', effort: '' };
+  if (!found?.ok) return { model: '', effort: '' };
+  if (!('models' in found)) return { model: 'run install.py again to see it here', effort: '' };
   const model = found.models?.[provider];
-  const cli = cliName(found, provider);
-  return model ? `Model: ${modelName(model.id)} (${model.source})` : `Model: ${cli}'s default`;
+  const effort = model?.effort ? `${EFFORT_NAMES[model.effort] || model.effort} effort` : '';
+  if (!model?.id) return { model: `${cliName(found, provider)}'s default`, effort };
+  return { model: `${modelName(model.id)} (${model.source})`, effort };
+}
+
+// Which model and effort a summary will use on a route, as one line for the popup, naming
+// any part of the choice the route cannot take.
+export function modelNote(provider, route, found, choice = {}) {
+  const fallback = defaultText(provider, route, found);
+  if (!fallback.model && !choice.model && !choice.effort) return '';
+  const reach = choiceReach(provider, route, found);
+  const picked = choice.model ? (modelChoices(provider, found).find((m) => m.id === choice.model)?.name || modelName(choice.model)) : null;
+  const modelText = picked && reach.model === true ? picked : fallback.model;
+  const effortText = choice.effort && reach.effort === true ? `${EFFORT_NAMES[choice.effort]} effort` : fallback.effort;
+  const misses = [...new Set([choice.model && reach.model !== true ? reach.model : null, choice.effort && reach.effort !== true ? reach.effort : null].filter(Boolean))];
+  return `Model: ${modelText}${effortText ? ` · ${effortText}` : ''}${misses.length ? ` (${misses.join('; ')})` : ''}`;
 }
 
 // Short names for a route that failed, in the fallback message.

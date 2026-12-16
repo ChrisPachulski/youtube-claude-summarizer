@@ -93,7 +93,7 @@ const LONG_TRANSCRIPT = '[00:00] word '.repeat(5022);
 
 beforeEach(() => {
   chrome._transcript = undefined;
-  ['route', 'route_gemini', 'route_codex', 'provider'].forEach((k) => chrome._local.delete(k));
+  ['route', 'route_gemini', 'route_codex', 'provider', 'claudeSeen', ...['claude', 'gemini', 'codex'].flatMap((p) => [`model_${p}`, `effort_${p}`])].forEach((k) => chrome._local.delete(k));
   chrome.runtime._copied.length = 0;
   chrome.runtime._copyOk = true;
   chrome._session.clear();
@@ -557,7 +557,7 @@ async function openPopup() {
   };
   const select = makeSelect('route-select', 'browser');
   const model = makeSelect('provider-select', 'claude');
-  const elements = { 'route-select': select, 'provider-select': model };
+  const elements = { 'route-select': select, 'provider-select': model, 'version-select': makeSelect('version-select', ''), 'effort-select': makeSelect('effort-select', '') };
   globalThis.document = { getElementById: (id) => (elements[id] ||= generic()), querySelectorAll: () => [], createElement: () => ({ value: '', textContent: '', disabled: false, title: '', dataset: {} }) };
   const savedListener = chrome._listeners.message;
   const savedSend = chrome.runtime.sendMessage;
@@ -663,10 +663,10 @@ test('a stored choice this machine cannot use falls back to Web and the detail l
   assert.equal(bg.pickRoute({ browser: true, herdr: false }, 'herdr'), 'browser');
 });
 
-test('the manifest version is 1.9.0', async () => {
+test('the manifest version is 1.10.0', async () => {
   const { readFile } = await import('node:fs/promises');
   const manifest = JSON.parse(await readFile(new URL('../extension/manifest.json', import.meta.url), 'utf8'));
-  assert.equal(manifest.version, '1.9.0');
+  assert.equal(manifest.version, '1.10.0');
 });
 
 // ---- model choice: Claude (default), Gemini, Codex ----
@@ -891,4 +891,93 @@ test('the Model dropdown names each company, and the popup shows the model under
   assert.equal(document.getElementById('model').textContent, 'Model: Opus 5.5 (Claude Code settings)');
   await popup.pick('browser');
   assert.equal(document.getElementById('model').textContent, 'Model: the one picked on claude.ai');
+});
+
+
+// ---- model and effort picked in the popup ----
+
+test('the model and effort lists come from the helper, else from the websites', async () => {
+  const r = await import('../extension/routes.js');
+  assert.deepEqual(r.modelChoices('claude', null).map((m) => m.id), ['fable', 'opus', 'sonnet', 'haiku']);
+  assert.deepEqual(r.modelChoices('codex', null).map((m) => m.name), ['GPT-6.3 Astra', 'GPT-6.2 Sol', 'GPT-6.1 Terra', 'GPT-6 Luna']);
+  const found = { ok: true, catalog: { codex: [{ id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', efforts: ['low', 'high', 'ultra', 'persistent'] }], gemini: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['low', 'high'] }] } };
+  assert.deepEqual(r.modelChoices('codex', found), [{ id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', efforts: ['low', 'high', 'ultra'] }]);
+  assert.deepEqual(r.effortChoices('codex', found, 'gpt-6.2-sol'), ['low', 'high', 'ultra']);
+  assert.deepEqual(r.effortChoices('gemini', found, null), ['low', 'high']);
+  assert.deepEqual(r.cleanChoice('codex', found, { model: 'gpt-gone', effort: 'ultra' }), { model: null, effort: 'ultra' });
+  assert.deepEqual(r.cleanChoice('codex', found, { model: 'gpt-6.2-sol', effort: 'max' }), { model: 'gpt-6.2-sol', effort: null });
+});
+
+test('each website gets the names its own menu uses, and claude.ai the full id', async () => {
+  const r = await import('../extension/routes.js');
+  assert.deepEqual(r.webChoice('claude', { model: 'opus', effort: 'xhigh' }, { opus: 'claude-opus-5-6' }), { model: 'opus', effort: 'xhigh', modelLabel: 'Opus', effortLabel: 'Extra', fullId: 'claude-opus-5-6' });
+  assert.equal(r.webChoice('claude', { model: 'sonnet' }).fullId, 'claude-sonnet-5-5');
+  assert.deepEqual(r.webChoice('codex', { model: 'gpt-6.1-terra', effort: 'xhigh' }), { model: 'gpt-6.1-terra', effort: 'xhigh', modelLabel: 'GPT-6.1 Terra', effortLabel: 'Extra high', fullId: null });
+  assert.deepEqual(r.webChoice('gemini', { model: 'gemini-4-neon', effort: 'high' }), { model: 'gemini-4-neon', effort: null, modelLabel: 'Neon', effortLabel: null, fullId: null });
+});
+
+test('the model line names the choice, and what a route cannot take', async () => {
+  const r = await import('../extension/routes.js');
+  const found = { ok: true, host_version: '1.7.0', clis: { claude: { name: 'Claude Code', exe: 'claude' }, codex: { name: 'Codex CLI', exe: 'codex' } }, models: { claude: { id: 'fable', effort: 'high', source: 'Claude Code settings' } }, editors: [{ id: 'vscode', name: 'VS Code', kind: 'vscode', claude: true, codex: true }], codex_trusted: false };
+  assert.equal(r.modelNote('claude', 'terminal', found), 'Model: Fable (Claude Code settings) · High effort');
+  assert.equal(r.modelNote('claude', 'herdr', found, { model: 'opus', effort: 'max' }), 'Model: Opus · Max effort');
+  assert.equal(r.modelNote('claude', 'browser', found, { model: 'haiku', effort: 'low' }), 'Model: Haiku · Low effort');
+  assert.equal(r.modelNote('claude', 'app', found, { model: 'opus', effort: 'max' }), 'Model: Opus (the Claude app takes effort only from its own menu)');
+  assert.equal(r.modelNote('gemini', 'browser', found, { model: 'gemini-4-neon', effort: 'high' }), 'Model: Gemini 4 Neon (gemini.google.com has no effort setting)');
+  assert.equal(r.modelNote('codex', 'app', found, { model: 'gpt-6.1-terra' }), 'Model: the one picked in the Codex app (Codex reads it once install.py has run again)');
+  assert.equal(r.modelNote('codex', 'app', { ...found, codex_trusted: true }, { model: 'gpt-6.1-terra', effort: 'high' }), 'Model: GPT-6.1 Terra · High effort');
+  assert.equal(r.modelNote('claude', 'ide:vscode', found, { model: 'opus' }), 'Model: Fable (Claude Code settings) · High effort (VS Code uses its own model menu)');
+  assert.equal(r.modelNote('claude', 'terminal', { ...found, host_version: '1.6.0' }, { model: 'opus' }), 'Model: Fable (Claude Code settings) · High effort (the helper is too old to apply it: run install.py again)');
+});
+
+const CHOICE_HOST = { ok: true, host_version: '1.7.0', claude_path: '/c', clis: { claude: { path: '/c', exe: 'claude', name: 'Claude Code' }, codex: { path: '/x', exe: 'codex', name: 'Codex CLI' } }, herdr_running: true, claude_app: true, codex_app: true, codex_trusted: true, editors: [{ id: 'vscode', name: 'VS Code', scheme: 'vscode', kind: 'vscode', claude: true, codex: false }], ide_editors: [{ name: 'VS Code', scheme: 'vscode' }] };
+
+test('the stored model and effort reach the CLI, both apps and the website, and never an editor link', async () => {
+  const seen = [];
+  chrome._native = (m) => { seen.push(m); return m.type === 'detect' ? CHOICE_HOST : { ok: true, route: m.route || 'app', terminal: 'Terminal', message: 'ok' }; };
+  await chrome.storage.local.set({ model_claude: 'opus', effort_claude: 'xhigh', model_codex: 'gpt-6.1-terra', effort_codex: 'high' });
+  await send({ type: 'summarize', tabId: 1, bullets: 5, provider: 'claude', route: 'terminal' });
+  assert.deepEqual((({ model, effort }) => ({ model, effort }))(seen.find((m) => m.type === 'summarize')), { model: 'opus', effort: 'xhigh' });
+  await send({ type: 'summarize', tabId: 1, bullets: 5, provider: 'claude', route: 'ide:vscode' });
+  const ide = seen.find((m) => m.type === 'open-ide');
+  assert.equal('model' in ide || 'effort' in ide, false);
+  await send({ type: 'summarize', tabId: 1, bullets: 5, provider: 'claude', route: 'app' });
+  assert.equal(seen.filter((m) => m.type === 'open-app').at(-1).model, 'claude-opus-5-5');
+  await send({ type: 'summarize', tabId: 1, bullets: 5, provider: 'codex', route: 'app' });
+  const codexApp = seen.filter((m) => m.type === 'open-app').at(-1);
+  assert.deepEqual([codexApp.provider, codexApp.model, codexApp.effort], ['codex', 'gpt-6.1-terra', 'high']);
+  await send({ type: 'summarize', tabId: 1, bullets: 5, provider: 'claude', route: 'browser' });
+  const tab = chrome._created.at(-1);
+  assert.match(tab.url, /^https:\/\/claude\.ai\/new\?model=claude-opus-5-5#yt-claude=/);
+  const claimed = await send({ type: 'claude-claim-job', token: tab.url.split('yt-claude=')[1] }, { tab: { id: tab.id, url: 'https://claude.ai/new?model=claude-opus-5-5' } });
+  assert.deepEqual(claimed.job.choice, { model: 'opus', effort: 'xhigh', modelLabel: 'Opus', effortLabel: 'Extra', fullId: 'claude-opus-5-5' });
+});
+
+test('claude.ai teaches the Claude app link the newest full id of each family', async () => {
+  const seen = [];
+  chrome._native = (m) => { seen.push(m); return m.type === 'detect' ? CHOICE_HOST : { ok: true, route: 'app' }; };
+  await send({ type: 'claude-models', ids: { opus: 'claude-opus-5-6', bad: 'rm -rf' } }, { tab: { id: 9, url: 'https://claude.ai/new' } });
+  await send({ type: 'claude-models', ids: { opus: 'claude-opus-9-9' } }, { tab: { id: 9, url: 'https://evil.example/' } });
+  await chrome.storage.local.set({ model_claude: 'opus' });
+  await send({ type: 'summarize', tabId: 1, bullets: 5, provider: 'claude', route: 'app' });
+  assert.equal(seen.find((m) => m.type === 'open-app').model, 'claude-opus-5-6');
+});
+
+test('the popup offers Version and Effort for the chosen model and stores them per provider', async () => {
+  chrome._native = () => ({ ...CHOICE_HOST, models: { claude: { id: 'fable', effort: null, source: 'Claude Code settings' } } });
+  await chrome.storage.local.set({ route: 'terminal' });
+  const popup = await openPopup();
+  const version = document.getElementById('version-select');
+  const effort = document.getElementById('effort-select');
+  assert.deepEqual(version.options.map((o) => o.textContent), ['Default (Fable)', 'Fable', 'Opus', 'Sonnet', 'Haiku']);
+  assert.deepEqual(effort.options.map((o) => o.value), ['', 'low', 'medium', 'high', 'xhigh', 'max']);
+  version.value = 'sonnet';
+  await version.listeners.change();
+  effort.value = 'max';
+  await effort.listeners.change();
+  assert.equal(chrome._local.get('model_claude'), 'sonnet');
+  assert.equal(chrome._local.get('effort_claude'), 'max');
+  assert.equal(document.getElementById('model').textContent, 'Model: Sonnet · Max effort');
+  await popup.pickModel('codex');
+  assert.equal(version.value, '');
 });
