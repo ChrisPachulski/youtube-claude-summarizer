@@ -1,5 +1,5 @@
 import { CUSTOM, CUSTOM_PROMPT_MAX, DEFAULT_BULLETS, defaultCustomPrompt, isLength } from './prompt.js';
-import { availableRoutes, DEFAULT_PROVIDER, isProvider, OPTION_NAMES, pickRoute, routeKey, routeLabels, UNAVAILABLE } from './routes.js';
+import { availableRoutes, DEFAULT_PROVIDER, editorUnavailable, isProvider, OPTION_NAMES, pickRoute, routeKey, routeLabels, routeOrder, UNAVAILABLE } from './routes.js';
 
 const YT_VIDEO_URL = /^https:\/\/(www|m)\.youtube\.com\/(watch\?|shorts\/|live\/)/;
 const SAVE_DELAY_MS = 300;
@@ -35,8 +35,9 @@ function showLength(value) {
 
 const routeOptions = () => [...els.routeSelect.options];
 
-function unavailableReason(value) {
+function unavailableReason(value, editor) {
   if (detection?.host && detection.helperOutdated) return 'Helper is out of date: run install.py again.';
+  if (detection?.host && editor) return editorUnavailable(editor, provider);
   if (detection?.host) return UNAVAILABLE[provider][value] || 'Not available on this machine.';
   return `Native helper not reachable: ${detection?.error || 'not installed'}. Run install.py.`;
 }
@@ -47,7 +48,7 @@ const preference = () => detection?.preferences?.[provider] || null;
 function showRoute(value) {
   els.routeSelect.value = value;
   const stored = preference();
-  const staleName = OPTION_NAMES[provider][stored];
+  const staleName = OPTION_NAMES[provider][stored] || routeOrder(detection?.detect, provider).find((r) => r.value === stored)?.name;
   if (stored && staleName && !available()[stored]) {
     els.route.textContent = `${staleName} is unavailable: ${unavailableReason(stored)} Using Web.`;
   } else if (detection?.helperOutdated) {
@@ -57,15 +58,18 @@ function showRoute(value) {
   }
 }
 
-// Names, enabled state and the remembered choice of the "Opens in" dropdown, for the current model.
+// The "Opens in" dropdown for the current model: editors ready for it first, then Web, App, Code,
+// Herdr, then installed editors that are not ready (disabled, with the reason).
 function showRoutes() {
   const usable = available();
-  routeOptions().forEach((o) => {
-    const name = OPTION_NAMES[provider][o.value];
-    o.disabled = !usable[o.value];
-    o.textContent = usable[o.value] ? name : `${name} — unavailable`;
-    o.title = usable[o.value] ? '' : unavailableReason(o.value);
-  });
+  els.routeSelect.replaceChildren(...routeOrder(detection?.detect, provider).map(({ value, name, editor }) => {
+    const o = document.createElement('option');
+    o.value = value;
+    o.disabled = !usable[value];
+    o.textContent = usable[value] ? name : `${name} — unavailable`;
+    o.title = usable[value] ? '' : unavailableReason(value, editor);
+    return o;
+  }));
   route = pickRoute(usable, preference());
   showRoute(route);
 }

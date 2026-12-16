@@ -3,7 +3,11 @@
 
 export const PROVIDERS = ['claude', 'gemini', 'codex'];
 export const DEFAULT_PROVIDER = 'claude';
+// Fixed routes; each editor adds its own "ide:<id>" route. "ide" alone means the first usable editor
+// (the stored value from before 1.7.0).
 export const ROUTES = ['browser', 'app', 'terminal', 'herdr', 'ide'];
+const BASE_ROUTES = ['browser', 'app', 'terminal', 'herdr'];
+const EDITOR_PREFIX = 'ide:';
 export const PROVIDER_NAMES = { claude: 'Claude', gemini: 'Gemini', codex: 'Codex' };
 
 // The website each provider's Web route opens; content/chat.js fills in its message box.
@@ -19,7 +23,7 @@ export const APP_NAMES = { claude: 'Claude app', codex: 'Codex app' };
 
 // Names in the popup's "Opens in" dropdown.
 export const OPTION_NAMES = {
-  claude: { browser: 'Web (claude.ai)', app: 'App (Claude desktop)', terminal: 'Code (terminal)', herdr: 'Herdr', ide: 'IDE (VS Code, Cursor…)' },
+  claude: { browser: 'Web (claude.ai)', app: 'App (Claude desktop)', terminal: 'Code (terminal)', herdr: 'Herdr', ide: 'IDE' },
   gemini: { browser: 'Web (gemini.google.com)', app: 'App', terminal: 'CLI (terminal)', herdr: 'Herdr', ide: 'IDE' },
   codex: { browser: 'Web (chatgpt.com)', app: 'App (Codex desktop)', terminal: 'CLI (terminal)', herdr: 'Herdr', ide: 'IDE' },
 };
@@ -30,7 +34,7 @@ export const UNAVAILABLE = {
     app: 'Claude desktop app not found by the helper.',
     terminal: 'Claude Code not found by the helper.',
     herdr: 'Needs Claude Code and a running Herdr server.',
-    ide: "Needs VS Code, Cursor, Windsurf, VS Code Insiders or VSCodium with Anthropic's Claude Code extension.",
+    ide: "Needs VS Code, Cursor, Windsurf or another VS Code-based editor with Anthropic's Claude Code extension, or T3 Code.",
   },
   gemini: {
     app: 'Gemini has no desktop app the helper can open with a prompt.',
@@ -42,7 +46,7 @@ export const UNAVAILABLE = {
     app: 'Codex desktop app (ChatGPT) not found by the helper.',
     terminal: 'Codex CLI not found by the helper.',
     herdr: 'Needs the Codex CLI and a running Herdr server.',
-    ide: "Codex's editor extension has no link that fills in a prompt; use App or CLI.",
+    ide: "Needs a VS Code-based editor with OpenAI's Codex extension, or T3 Code.",
   },
 };
 
@@ -61,21 +65,62 @@ export function cliOf(found, provider) {
   return provider === 'claude' && found.claude_path ? { path: found.claude_path, name: 'Claude Code' } : null;
 }
 
+// Editors and agent apps the helper found. A helper before 1.4.0 lists only Claude Code-ready
+// VS Code-family editors, as ide_editors.
+export function editorsOf(found) {
+  if (!found?.ok) return [];
+  if (Array.isArray(found.editors)) return found.editors;
+  return (found.ide_editors || []).map((e) => ({ id: e.scheme, name: e.name, scheme: e.scheme, kind: 'vscode', claude: true, codex: false }));
+}
+
+const editorRoute = (editor) => `${EDITOR_PREFIX}${editor.id}`;
+export const isEditorRoute = (route) => typeof route === 'string' && route.startsWith(EDITOR_PREFIX);
+export const editorIdOf = (route) => (isEditorRoute(route) ? route.slice(EDITOR_PREFIX.length) : null);
+
+// Gemini has no editor route; Claude and Codex use the editors that can take them.
+const editorsFor = (found, provider) => (provider === 'gemini' ? [] : editorsOf(found));
+const takes = (editor, provider) => Boolean(editor[provider]);
+
 export function availableRoutes(found, provider = DEFAULT_PROVIDER) {
   const ok = Boolean(found?.ok);
   const cli = Boolean(cliOf(found, provider));
+  const editors = Object.fromEntries(editorsFor(found, provider).map((e) => [editorRoute(e), takes(e, provider)]));
   return {
     browser: true,
     app: ok && ((provider === 'claude' && Boolean(found.claude_app)) || (provider === 'codex' && Boolean(found.codex_app))),
     terminal: cli,
     herdr: cli && Boolean(found.herdr_running),
-    ide: ok && provider === 'claude' && Array.isArray(found.ide_editors) && found.ide_editors.length > 0,
+    ide: Object.values(editors).some(Boolean),
+    ...editors,
   };
 }
 
-// The stored choice when this machine can use it, else Web.
+// The stored choice when this machine can use it, else Web. "ide" means the first usable editor.
 export function pickRoute(available, preference) {
-  return ROUTES.includes(preference) && available[preference] ? preference : 'browser';
+  if (preference === 'ide') return Object.keys(available).find((k) => isEditorRoute(k) && available[k]) || 'browser';
+  return (ROUTES.includes(preference) || isEditorRoute(preference)) && available[preference] ? preference : 'browser';
+}
+
+// The "Opens in" list: editors ready for this model first, then Web, App, Code, Herdr, then the
+// editors that are installed but lack what this model needs.
+export function routeOrder(found, provider) {
+  const editors = editorsFor(found, provider);
+  const entry = (e) => ({ value: editorRoute(e), name: e.name, editor: e });
+  return [
+    ...editors.filter((e) => takes(e, provider)).map(entry),
+    ...BASE_ROUTES.map((value) => ({ value, name: OPTION_NAMES[provider][value] })),
+    ...editors.filter((e) => !takes(e, provider)).map(entry),
+  ];
+}
+
+export function editorUnavailable(editor, provider) {
+  if (editor.kind === 't3code') return provider === 'codex' ? 'T3 Code runs the Codex CLI, which the helper did not find.' : 'T3 Code runs Claude Code, which the helper did not find.';
+  return provider === 'codex' ? `Install OpenAI's Codex extension in ${editor.name}.` : `Install Anthropic's Claude Code extension in ${editor.name}.`;
+}
+
+export function editorLabel(editor, provider) {
+  if (provider === 'claude' && editor.kind === 'vscode') return `a new Claude Code tab in ${editor.name}, prompt filled in`;
+  return `${editor.name}, with the prompt on the clipboard`;
 }
 
 export function cliName(found, provider) {
@@ -84,12 +129,14 @@ export function cliName(found, provider) {
 
 export function routeLabels(provider, found) {
   const cli = cliName(found, provider);
+  const editors = Object.fromEntries(editorsFor(found, provider).map((e) => [editorRoute(e), editorLabel(e, provider)]));
   return {
     herdr: `${cli} in a new tab of the Herdr workspace "YouTube summaries"`,
     terminal: `${cli} in a new terminal window`,
     app: provider === 'codex' ? 'a new thread in the Codex app, prompt filled in' : 'a new chat in the Claude app',
     ide: 'a new Claude Code tab in your editor, prompt filled in',
     browser: `a new ${WEB[provider].site} conversation`,
+    ...editors,
   };
 }
 
@@ -97,5 +144,7 @@ export function routeLabels(provider, found) {
 export function routeName(provider, route, found) {
   if (route === 'terminal') return `${cliName(found, provider)} terminal`;
   if (route === 'app') return APP_NAMES[provider] || 'App';
+  const editor = editorsOf(found).find((e) => editorRoute(e) === route);
+  if (editor) return editor.name;
   return { herdr: 'Herdr', ide: 'IDE' }[route] || route;
 }

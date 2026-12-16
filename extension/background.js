@@ -20,7 +20,7 @@
 //              Every other route falls back to it.
 
 import { appHandoff, buildBrowserParts, buildDocument, CUSTOM, DEFAULT_BULLETS, isLength } from './prompt.js';
-import { APP_NAMES, availableRoutes, DEFAULT_PROVIDER, isProvider, pickRoute, PROVIDERS, routeKey, routeLabels, routeName, WEB } from './routes.js';
+import { APP_NAMES, availableRoutes, DEFAULT_PROVIDER, editorIdOf, isEditorRoute, isProvider, pickRoute, PROVIDERS, routeKey, routeLabels, routeName, WEB } from './routes.js';
 
 export { availableRoutes, pickRoute, ROUTES } from './routes.js';
 
@@ -31,8 +31,8 @@ const SUMMARIZE_TIMEOUT_MS = 120000;
 const JOB_TTL_MS = 10 * 60 * 1000;
 const YT_VIDEO_URL = /^https:\/\/(www|m)\.youtube\.com\/(watch\?|shorts\/|live\/)/;
 
-// Oldest helper that understands the model choice (Gemini and Codex CLIs, the Codex app).
-const MIN_HOST_VERSION = '1.3.0';
+// Oldest helper that understands the model choice and lists each editor (VS Code forks, T3 Code).
+const MIN_HOST_VERSION = '1.4.0';
 
 export function isVideoUrl(url) {
   return YT_VIDEO_URL.test(url || '');
@@ -302,12 +302,14 @@ async function summarizeTab(tab, options = {}) {
       progress(`${fallbackReason}. Using ${site} instead...`);
     } else if (route !== 'browser') {
       progress(`Opening ${labels[route]}...`);
-      const job = { type: route === 'ide' ? 'open-ide' : 'summarize', route, provider, video_id: video.videoId, title: video.title, bullets: length, document: buildDocument(video, length, customPrompt) };
+      const job = { type: isEditorRoute(route) ? 'open-ide' : 'summarize', route: isEditorRoute(route) ? 'ide' : route, editor: editorIdOf(route) || undefined, provider, video_id: video.videoId, title: video.title, bullets: length, document: buildDocument(video, length, customPrompt) };
       const reply = await nativeRequest(job, SUMMARIZE_TIMEOUT_MS).catch((err) => ({ ok: false, message: err.message }));
       if (reply.ok) {
-        if (route === 'ide') {
-          done(`${what} summary of "${video.title}": the prompt is filled in in ${reply.editor || 'your editor'}'s Claude Code tab. Press Enter in the editor to run it.`);
-          return { ok: true, route: 'ide', ...reply };
+        if (isEditorRoute(route)) {
+          done(reply.clipboard
+            ? `${what} summary of "${video.title}": ${reply.message}`
+            : `${what} summary of "${video.title}": the prompt is filled in in ${reply.editor || 'your editor'}'s Claude Code tab. Press Enter in the editor to run it.`);
+          return { ok: true, route: 'ide', provider, ...reply };
         }
         const where = reply.route === 'herdr' ? `Herdr tab "${reply.tab_label}" of workspace "${reply.workspace_label}"` : `${reply.terminal} window`;
         done(`${what} summary of "${video.title}" started in ${where}. ${reply.message || ''}`.trim());

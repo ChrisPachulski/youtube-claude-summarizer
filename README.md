@@ -3,7 +3,7 @@
 <p align="center"><em>A summary that only repeats the video is a shorter way to be wrong. Every bullet here ends in a verdict.</em></p>
 
 <p align="center">
-  <a href="extension/manifest.json"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FChrisPachulski%2Fyoutube-claude-summarizer%2Fmain%2Fextension%2Fmanifest.json&amp;query=%24.version&amp;label=extension&amp;color=blue" alt="Extension version from extension/manifest.json"></a>
+  <a href="extension/manifest.json"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FChrisPachulski%2Fyoutube-summary%2Fmain%2Fextension%2Fmanifest.json&amp;query=%24.version&amp;label=extension&amp;color=blue" alt="Extension version from extension/manifest.json"></a>
   <a href="extension/manifest.json"><img src="https://img.shields.io/badge/Manifest-V3-blue.svg" alt="Manifest V3"></a>
   <a href="#quick-start"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg" alt="Windows, macOS, Linux"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Unlicense-blue.svg" alt="License: Unlicense"></a>
@@ -18,7 +18,7 @@ YouTube to Claude Summary is a Chromium browser extension that reads the video's
 - **A point of view, not a fact dump.** Bullet 1 is the creator's point and why they made the video. Each later bullet says what it does for that point. The last says what they want you to take away or do.
 - **A verdict on every bullet.** `[Accurate: source]`, `[Inaccurate: what is true, source]`, `[Disputed: the disagreement, source]`, `[Unverified]` or `[No claim]`, plus a last line that says whether Claude searched the web or answered from memory.
 - **Three models.** Claude is the default. **Gemini** runs through the Antigravity CLI (`agy`, or the Gemini CLI) or gemini.google.com. **Codex** runs through the Codex CLI, the Codex desktop app or chatgpt.com. Each model remembers its own "Opens in" choice.
-- **Five places to open it.** claude.ai, the Claude desktop app, Claude Code in a terminal, a Herdr tab (Herdr is a separate terminal tool; skip it if you do not use it), or the Claude Code extension in VS Code, Cursor, Windsurf, VS Code Insiders or VSCodium.
+- **Every place you work.** The website, the desktop app, a terminal, a Herdr tab (Herdr is a separate terminal tool; skip it if you do not use it), or your editor: each editor the helper finds is its own choice (VS Code, Cursor, Windsurf, any other VS Code-based editor, and T3 Code), and the ones that already have the model's extension go to the top.
 - **Your prompt, if you want it.** **Custom** swaps your own instructions in wherever it opens.
 - **One shortcut.** **Alt+Shift+Y** summarizes the current video with the last choices you made in the popup.
 - **Nothing to pip-install.** The helper is Python's standard library only, and it cleans up the transcripts it saved once they are older than 14 days.
@@ -29,8 +29,8 @@ YouTube to Claude Summary is a Chromium browser extension that reads the video's
 Setting it up for someone else, or having Claude do it? Hand the agent [SETUP.md](SETUP.md): it covers every supported browser on macOS, Windows and Linux, and says which steps need a person.
 
 ```sh
-git clone https://github.com/ChrisPachulski/youtube-claude-summarizer.git
-cd youtube-claude-summarizer
+git clone https://github.com/ChrisPachulski/youtube-summary.git
+cd youtube-summary
 python3 install.py        # Windows: py install.py
 ```
 
@@ -61,9 +61,9 @@ The **Model** dropdown picks who writes the summary. Claude is the default; the 
 
 | Model | Web | App | Code / CLI and Herdr | IDE |
 |---|---|---|---|---|
-| **Claude** | claude.ai | Claude desktop app | Claude Code (`claude`) | Claude Code extension |
+| **Claude** | claude.ai | Claude desktop app | Claude Code (`claude`) | each VS Code-based editor with the Claude Code extension (prompt filled in); T3 Code (prompt on the clipboard) |
 | **Gemini** | gemini.google.com | none | Antigravity CLI (`agy -i`), else Gemini CLI (`gemini -i`) | none |
-| **Codex** | chatgpt.com | Codex desktop app (`codex://new`, prompt filled in, press Enter) | Codex CLI (`codex`) | none: Codex's editor extension has no link that fills in a prompt |
+| **Codex** | chatgpt.com | Codex desktop app (`codex://new`, prompt filled in, press Enter) | Codex CLI (`codex`) | each VS Code-based editor with OpenAI's Codex extension (its Codex panel opens; prompt on the clipboard); T3 Code (prompt on the clipboard) |
 
 The CLIs, the Codex app and Herdr get a prompt that points at the transcript file the helper saved, so a long video never has to fit in a link. The rest of this page describes Claude's doors; the others work the same way.
 
@@ -76,10 +76,11 @@ Same summary, five doors. Web is the default, because it needs nothing.
 | **Herdr** | Claude Code and a running Herdr server | a new tab named `YT: <video title>` (title cut to 40 characters), running Claude Code, in one Herdr workspace named `YouTube summaries` that every summary shares (made on first use) |
 | **Code** | Claude Code | a new terminal window running Claude Code |
 | **App** | the Claude desktop app | a new chat in the app with the message filled in: press Enter. When the message is too long for the app's link (the app keeps about 14,000 characters), the video details and transcript go on the clipboard instead: press Cmd+V (macOS) or Ctrl+V after the filled-in instructions, then Enter |
-| **IDE** | VS Code, Cursor, Windsurf, VS Code Insiders or VSCodium, with Anthropic's Claude Code extension | a new Claude Code tab in the focused editor window with the prompt filled in: press Enter |
+| **An editor, by name** (VS Code, Cursor, Windsurf, …) | that editor with Anthropic's Claude Code extension | a new Claude Code tab in the focused window with the prompt filled in: press Enter |
+| **T3 Code** | T3 Code and Claude Code | T3 Code comes to the front with the prompt on the clipboard: start a thread, paste, press Enter (T3 Code's links cannot carry a prompt) |
 | **Web** | nothing | a new claude.ai conversation in the browser |
 
-The dropdown lists Web (claude.ai), App (Claude desktop), Code (terminal), Herdr and IDE (VS Code, Cursor…). Web is the default until you pick another one. Choices this machine cannot use are disabled and marked "unavailable"; hover over one for the reason. If your stored choice stops working (for example Herdr is not running), the popup shows Web and says why. The choice is stored per browser profile on each machine, and the keyboard shortcut uses it. If the chosen route fails, the summary falls back to claude.ai.
+The dropdown lists the editors ready for the chosen model first, then Web (claude.ai), App (Claude desktop), Code (terminal) and Herdr, then any editor that is installed but lacks the model's extension (disabled, with what to install). The helper finds VS Code and its forks from each app's own `product.json`, so a fork it has never heard of still shows up under its own name. Web is the default until you pick another one. Choices this machine cannot use are disabled and marked "unavailable"; hover over one for the reason. If your stored choice stops working (for example Herdr is not running), the popup shows Web and says why. The choice is stored per browser profile on each machine, and the keyboard shortcut uses it. If the chosen route fails, the summary falls back to claude.ai.
 
 ## How it works
 
