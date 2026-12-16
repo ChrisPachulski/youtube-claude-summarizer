@@ -9,6 +9,8 @@ export const ROUTES = ['browser', 'app', 'terminal', 'herdr', 'rex', 'ide'];
 const BASE_ROUTES = ['browser', 'app', 'terminal', 'herdr', 'rex'];
 const EDITOR_PREFIX = 'ide:';
 export const PROVIDER_NAMES = { claude: 'Claude', gemini: 'Gemini', codex: 'Codex' };
+// The Model dropdown's labels: each model family with the company behind it.
+export const PROVIDER_LABELS = { claude: 'Claude (Anthropic)', gemini: 'Gemini (Google)', codex: 'Codex (OpenAI)' };
 
 // The website each provider's Web route opens; content/chat.js fills in its message box.
 export const WEB = {
@@ -143,6 +145,36 @@ export function routeLabels(provider, found) {
     browser: `a new ${WEB[provider].site} conversation`,
     ...editors,
   };
+}
+
+const title = (word) => word.charAt(0).toUpperCase() + word.slice(1);
+
+// A model id as people say it: "claude-opus-5-5" is "Opus 5.5", "gpt-6.3-astra" is "GPT-6.3 Astra",
+// "gemini-4-neon-high" is "Gemini 4 Neon High", the alias "fable" is "Fable". Anything else stays as written.
+export function modelName(id) {
+  if (typeof id !== 'string' || !id) return '';
+  const bare = id.replace(/\[[^\]]*\]$/, '');
+  let m = bare.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/);
+  if (m) return `${title(m[1])} ${m[2]}${m[3] ? `.${m[3]}` : ''}`;
+  m = bare.match(/^gpt-([\d.]+)(?:-([a-z]+))?$/);
+  if (m) return `GPT-${m[1]}${m[2] ? ` ${title(m[2])}` : ''}`;
+  m = bare.match(/^gemini-([\d.]+)((?:-[a-z]+)+)$/);
+  if (m) return `Gemini ${m[1]} ${m[2].slice(1).split('-').map(title).join(' ')}`;
+  if (/^[a-z]+$/.test(bare)) return title(bare);
+  return bare;
+}
+
+// Which model a summary will use on a route, as one line for the popup.
+export function modelNote(provider, route, found) {
+  if (route === 'browser') return `Model: the one picked on ${WEB[provider].site}`;
+  if (route === 'app') return `Model: the one picked in the ${APP_NAMES[provider] || 'app'}`;
+  const editor = editorsOf(found).find((e) => editorRoute(e) === route);
+  if (editor?.kind === 't3code') return 'Model: the one picked in T3 Code';
+  if (!found?.ok) return '';
+  if (!('models' in found)) return 'Model: run install.py again to see it here';
+  const model = found.models?.[provider];
+  const cli = cliName(found, provider);
+  return model ? `Model: ${modelName(model.id)} (${model.source})` : `Model: ${cli}'s default`;
 }
 
 // Short names for a route that failed, in the fallback message.
