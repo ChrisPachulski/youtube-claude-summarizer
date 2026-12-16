@@ -97,6 +97,16 @@ def test_migrate_data_dir_moves_the_old_folder_once(lib, tmp_path):
     assert old.exists()
 
 
+def test_migrate_launch_agent_rewrites_only_a_job_that_names_the_old_folder(lib, tmp_path):
+    old, new = Path("/Users/x/.yt-claude-summary"), Path("/Users/x/.yt-summary")
+    plist = tmp_path / "job.plist"
+    plist.write_text(f"<string>{old}/browser_setup.err</string>", encoding="utf-8")
+    assert lib.migrate_launch_agent(plist, old, new) is True
+    assert plist.read_text(encoding="utf-8") == f"<string>{new}/browser_setup.err</string>"
+    assert lib.migrate_launch_agent(plist, old, new) is False
+    assert lib.migrate_launch_agent(tmp_path / "missing.plist", old, new) is False
+
+
 def test_install_host_files_writes_host_config_wrapper_and_manifest(lib):
     manifest_path = lib.install_host_files({"claude_path": "/c", "herdr_path": None, "python": sys.executable})
     host_dir = lib.HOST_DIR

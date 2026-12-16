@@ -28,6 +28,10 @@ ARGS = PARSER.parse_args()
 MIGRATED = lib.migrate_data_dir(lib.LEGACY_DATA_DIR, lib.DATA_DIR) if lib.DATA_DIR == lib.DEFAULT_DATA_DIR else None
 if MIGRATED:
     print(MIGRATED)
+SETUP_PLIST = lib.Path.home() / "Library" / "LaunchAgents" / f"{lib.SETUP_JOB}.plist"
+if lib.IS_MAC and lib.migrate_launch_agent(SETUP_PLIST, lib.LEGACY_DATA_DIR, lib.DEFAULT_DATA_DIR):
+    lib.reload_launch_agent(SETUP_PLIST, lib.SETUP_JOB)
+    print(f"Pointed {SETUP_PLIST.name} at {lib.DEFAULT_DATA_DIR}.")
 EXTRA_DIRS = lib.merge_dirs(lib.remembered_dirs(lib.BROWSER_DIRS_FILE), ARGS.browser_dir)
 
 if ARGS.uninstall:
