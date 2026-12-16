@@ -3,8 +3,9 @@
 import importlib
 import json
 import sys
+import tomllib
 import types
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 
@@ -146,13 +147,27 @@ def test_register_windows_writes_hkcu_key_per_browser(lib, monkeypatch, tmp_path
 # ---- Codex trust for the data folder ----
 
 
+def toml_basic(path: Path) -> str:
+    """The path inside a TOML basic string, where a backslash is an escape: Windows paths need it doubled."""
+    return str(path).replace("\\", "\\\\")
+
+
+@pytest.mark.parametrize("folder", [PurePosixPath("/Users/x/.yt-summary"), PureWindowsPath(r"C:\Users\x\.yt-summary")])
+def test_codex_trust_entry_is_valid_toml_for_both_path_styles(lib: types.ModuleType, tmp_path: Path, folder: Path) -> None:
+    config = tmp_path / "config.toml"
+    assert "now trusts" in lib.trust_codex_folder(config, folder)
+    assert tomllib.loads(config.read_text()) == {"projects": {str(folder): {"trust_level": "trusted"}}}
+    assert lib.trust_codex_folder(config, folder) is None
+    assert lib.untrust_codex_folder(config, folder) is True
+
+
 def test_codex_trust_is_appended_once_and_removed_on_uninstall(lib, tmp_path):
     config = tmp_path / "config.toml"
     config.write_text('model = "x"')
     folder = tmp_path / "data"
     assert "now trusts" in lib.trust_codex_folder(config, folder)
     assert lib.trust_codex_folder(config, folder) is None
-    assert config.read_text() == f'model = "x"\n\n[projects."{folder}"]\ntrust_level = "trusted"\n'
+    assert config.read_text() == f'model = "x"\n\n[projects."{toml_basic(folder)}"]\ntrust_level = "trusted"\n'
     assert lib.untrust_codex_folder(config, folder) is True
     assert 'projects' not in config.read_text() and lib.untrust_codex_folder(config, folder) is False
 
@@ -160,7 +175,7 @@ def test_codex_trust_is_appended_once_and_removed_on_uninstall(lib, tmp_path):
 def test_codex_trust_respects_an_entry_the_owner_already_has(lib, tmp_path):
     config = tmp_path / "config.toml"
     folder = tmp_path / "data"
-    config.write_text(f'[projects."{folder}"]\ntrust_level = "untrusted"\n')
+    config.write_text(f'[projects."{toml_basic(folder)}"]\ntrust_level = "untrusted"\n')
     assert lib.trust_codex_folder(config, folder) is None
     assert "untrusted" in config.read_text()
     config.write_text(f"[projects.'{folder}']\ntrust_level = \"trusted\"\n")
