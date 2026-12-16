@@ -338,7 +338,9 @@ const CODE_FILES = ['manifest.json', 'background.js', 'prompt.js', 'routes.js', 
 const CODE_CHECK_MINUTES = 5;
 
 export async function codeFingerprint() {
-  const texts = await Promise.all(CODE_FILES.map(async (file) => (await fetch(chrome.runtime.getURL(file), { cache: 'no-store' })).text()));
+  // A file that is gone counts as empty, so renaming one never stops the reload.
+  const read = (file) => fetch(chrome.runtime.getURL(file), { cache: 'no-store' }).then((r) => r.text()).catch(() => '');
+  const texts = await Promise.all(CODE_FILES.map(read));
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(texts.join('\0')));
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
