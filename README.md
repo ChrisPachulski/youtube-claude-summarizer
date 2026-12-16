@@ -38,7 +38,7 @@ python3 install.py        # Windows: py install.py
 2. **Load the extension.** Open `chrome://extensions` (`brave://extensions` in Brave), turn on **Developer mode**, click **Load unpacked**, pick the `extension` folder, then restart the browser once.
 3. **Summarize.** Open a YouTube video, click the extension icon, pick **5**, **10** or **Custom**, pick the model and where it opens, click **Summarize**.
 
-<p align="center"><img src=".github/assets/popup.png" width="320" alt="The extension popup: 10 bullets selected, Opens in set to Code (terminal), a Summarize button and the Alt+Shift+Y shortcut"></p>
+<p align="center"><img src=".github/assets/popup.png" width="320" alt="The extension popup: 10 bullets selected, Model set to Claude, Opens in set to Code (terminal), a Summarize button and the Alt+Shift+Y shortcut"></p>
 <!-- popup.png: a real render of extension/popup.html, popup.css and popup.js in headless Brave at 2x, with the chrome.* APIs stubbed (helper found; Herdr not running; sample tab title). Choices this machine cannot use show as "unavailable" inside the open dropdown, which a headless render cannot draw. -->
 
 What comes back, in the shape the default instructions ask for:
