@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -23,7 +24,8 @@ HOST_DIR = DATA_DIR / "host"
 BROWSER_DIRS_FILE = HOST_DIR / "browser_dirs.json"  # --browser-dir folders from earlier installs; removed with HOST_DIR
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
-CLI_NAMES = ("claude", "herdr", "codex", "agy", "gemini")                # recorded in config.json as <name>_path
+SETUP_JOB = "com.ytclaude.browser-setup"                   # tools/finish_browser_setup_macos.sh --install
+CLI_NAMES = ("claude", "herdr", "codex", "agy", "gemini")  # recorded in config.json as <name>_path
 
 MAC_BROWSER_DIRS = ["Google/Chrome", "Google/Chrome Beta", "Google/Chrome Canary", "Chromium", "BraveSoftware/Brave-Browser", "BraveSoftware/Brave-Browser-Beta", "Microsoft Edge", "Vivaldi", "Arc/User Data"]
 LINUX_BROWSER_DIRS = ["google-chrome", "google-chrome-beta", "google-chrome-unstable", "chromium", "BraveSoftware/Brave-Browser", "BraveSoftware/Brave-Browser-Beta", "microsoft-edge", "vivaldi"]
@@ -42,6 +44,24 @@ def migrate_data_dir(old: Path, new: Path) -> str | None:
         return f"Left {old} in place: {new} already exists."
     shutil.move(str(old), str(new))
     return f"Moved {old} to {new}."
+
+
+def migrate_launch_agent(plist: Path, old: Path, new: Path) -> bool:
+    """Point a browser-setup job written before 1.6.0 at the new folder, or launchd recreates the old one for its log."""
+    try:
+        text = plist.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    if str(old) not in text:
+        return False
+    plist.write_text(text.replace(str(old), str(new)), encoding="utf-8")
+    return True
+
+
+def reload_launch_agent(plist: Path, label: str) -> None:
+    domain = f"gui/{os.getuid()}"
+    subprocess.run(["launchctl", "bootout", f"{domain}/{label}"], capture_output=True, timeout=15, check=False)
+    subprocess.run(["launchctl", "bootstrap", domain, str(plist)], capture_output=True, timeout=15, check=False)
 
 
 def browser_manifest_dirs(home: Path, platform: str, extra: list[str]) -> list[Path]:
