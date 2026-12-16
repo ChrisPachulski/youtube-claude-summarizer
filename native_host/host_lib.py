@@ -53,7 +53,7 @@ from pathlib import Path
 ###############################################################################
 
 HOST_NAME = "com.ytclaude.summarizer"
-HOST_VERSION = "1.6.0"
+HOST_VERSION = "1.7.0"
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 DATA_DIR = Path(os.environ.get("YT_SUMMARY_HOME") or os.environ.get("YT_CLAUDE_HOME") or Path.home() / ".yt-summary")  # install.py moves ~/.yt-claude-summary here
@@ -304,7 +304,6 @@ def all_editors(env: dict, paths: dict[str, str | None] | None = None, home: Pat
 
 # Antigravity keeps the chosen model in no readable setting; its log names the one it last sent.
 AGY_MODEL_LINE = re.compile(r'selected model override to backend: label="([^"]+)"')
-TOML_MODEL_LINE = re.compile(r'^\s*model\s*=\s*"([^"]+)"\s*(?:#.*)?$')
 
 
 def read_json_file(path: Path) -> dict:
@@ -313,21 +312,6 @@ def read_json_file(path: Path) -> dict:
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
-
-
-def toml_top_model(path: Path) -> str | None:
-    """The top-level `model = "..."` of a TOML file, ignoring every [table]."""
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return None
-    for line in lines:
-        if line.lstrip().startswith("["):
-            return None
-        match = TOML_MODEL_LINE.match(line)
-        if match:
-            return match.group(1)
-    return None
 
 
 def agy_last_model(home: Path) -> str | None:
@@ -347,29 +331,186 @@ def agy_last_model(home: Path) -> str | None:
     return None
 
 
+def toml_top_value(path: Path, key: str) -> str | None:
+    """A top-level `key = "..."` of a TOML file, ignoring every [table]."""
+    pattern = re.compile(r'^\s*' + re.escape(key) + r'\s*=\s*"([^"]+)"\s*(?:#.*)?$')
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        if line.lstrip().startswith("["):
+            return None
+        match = pattern.match(line)
+        if match:
+            return match.group(1)
+    return None
+
+
+def toml_top_model(path: Path) -> str | None:
+    return toml_top_value(path, "model")
+
+
 def configured_models(env: dict, clis: dict, home: Path | None = None) -> dict[str, dict | None]:
-    """The model each provider's CLI will run, as {"id", "source"}; None when it sets none and uses its own default."""
+    """The model and effort each provider's CLI runs when the popup leaves them at Default, as {"id", "effort", "source"};
+    None when the CLI sets neither and uses its own defaults."""
     home = home or Path.home()
     claude_dir = Path(env.get("CLAUDE_CONFIG_DIR") or home / ".claude")
     codex_dir = Path(env.get("CODEX_HOME") or home / ".codex")
-    claude = env.get("ANTHROPIC_MODEL")
-    claude_model = {"id": claude, "source": "ANTHROPIC_MODEL"} if claude else None
-    setting = read_json_file(claude_dir / "settings.json").get("model")
-    if not claude_model and isinstance(setting, str) and setting:
-        claude_model = {"id": setting, "source": "Claude Code settings"}
-    codex = toml_top_model(codex_dir / "config.toml")
+    settings = read_json_file(claude_dir / "settings.json")
+    claude_id = env.get("ANTHROPIC_MODEL") or (settings.get("model") if isinstance(settings.get("model"), str) else None) or None
+    claude_effort = env.get("CLAUDE_CODE_EFFORT_LEVEL") or (settings.get("effortLevel") if isinstance(settings.get("effortLevel"), str) else None) or None
+    claude_source = "ANTHROPIC_MODEL" if env.get("ANTHROPIC_MODEL") else "Claude Code settings"
+    claude = {"id": claude_id, "effort": claude_effort, "source": claude_source} if claude_id or claude_effort else None
+    codex_id = toml_top_model(codex_dir / "config.toml")
+    codex_effort = toml_top_value(codex_dir / "config.toml", "model_reasoning_effort")
+    codex = {"id": codex_id, "effort": codex_effort, "source": "Codex config"} if codex_id or codex_effort else None
     gemini_model = None
     if ((clis or {}).get("gemini") or {}).get("exe") == "agy":
+        # A run with --model does not change Antigravity's default, which is the first model `agy models` lists;
+        # the log's last-used model stands in only before that list has been fetched once.
+        listed = (read_json_file(agy_catalog_path()).get("models") or [None])[0]
         last = agy_last_model(home)
-        gemini_model = {"id": last, "source": "last used in Antigravity"} if last else None
+        gemini_model = ({"id": listed["name"], "effort": None, "source": "Antigravity's default"} if isinstance(listed, dict) and listed.get("name")
+                        else {"id": last, "effort": None, "source": "last used in Antigravity"} if last else None)
     else:
         chosen = env.get("GEMINI_MODEL") or (read_json_file(home / ".gemini" / "settings.json").get("model") or {})
         chosen = chosen.get("name") if isinstance(chosen, dict) else chosen
-        gemini_model = {"id": chosen, "source": "Gemini CLI settings"} if isinstance(chosen, str) and chosen else None
-    return {"claude": claude_model, "codex": {"id": codex, "source": "Codex config"} if codex else None, "gemini": gemini_model}
+        gemini_model = {"id": chosen, "effort": None, "source": "Gemini CLI settings"} if isinstance(chosen, str) and chosen else None
+    return {"claude": claude, "codex": codex, "gemini": gemini_model}
 
 
-def detect(config: dict) -> dict:
+###############################################################################
+# Model and effort the popup chose, applied to each CLI, the Codex app and its config
+###############################################################################
+
+EFFORTS = ("none", "low", "medium", "high", "xhigh", "max", "ultra")
+MODEL_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")      # an id or alias, never a flag or a path
+AGY_MODEL_ROW = re.compile(r"^([a-z0-9][a-z0-9._-]*)\t(.+)$")
+GEMINI_FAMILY_ID = re.compile(r"^(gemini-[0-9.]+-[a-z]+)-(none|low|medium|high|xhigh|max)$")
+CATALOG_MAX_AGE_SECONDS = 24 * 3600
+AGY_MODELS_TIMEOUT_SECONDS = 8                                     # well inside the extension's 20 s detect timeout
+CODEX_PROJECT_HEADER = "# Written by YouTube summary: the model and effort picked in its popup for the Codex app."
+
+
+def check_choice(model: object, effort: object) -> tuple[str | None, str | None]:
+    """The model and effort a request names, or ValueError: both reach a command line."""
+    model = model or None
+    effort = effort or None
+    if model is not None and not (isinstance(model, str) and MODEL_ID_PATTERN.match(model)):
+        raise ValueError(f"model must be a model id or alias, got {model!r}")
+    if effort is not None and effort not in EFFORTS:
+        raise ValueError(f"effort must be one of {EFFORTS}, got {effort!r}")
+    return model, effort
+
+
+def codex_catalog(env: dict, home: Path | None = None) -> list[dict]:
+    """Models the Codex picker lists, with the efforts each takes, from Codex's own model cache."""
+    path = Path(env.get("CODEX_HOME") or (home or Path.home()) / ".codex") / "models_cache.json"
+    data = read_json_file(path)
+    rows = data.get("models") if isinstance(data.get("models"), list) else []
+    if not rows:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw = None
+        rows = raw if isinstance(raw, list) else []
+    models = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("visibility") != "list" or not MODEL_ID_PATTERN.match(str(row.get("slug", ""))):
+            continue
+        efforts = [lvl.get("effort") for lvl in row.get("supported_reasoning_levels") or [] if isinstance(lvl, dict) and lvl.get("effort") in EFFORTS]
+        models.append({"id": row["slug"], "name": str(row.get("display_name") or row["slug"]), "efforts": efforts, "default_effort": row.get("default_reasoning_level")})
+    return sorted(models, key=lambda m: next((r.get("priority", 99) for r in rows if isinstance(r, dict) and r.get("slug") == m["id"]), 99))
+
+
+def agy_catalog_path() -> Path:
+    return DATA_DIR / "agy_models.json"
+
+
+def agy_models(agy: str | None, env: dict, now_epoch: float, refresh: bool = True) -> list[dict]:
+    """`agy models`, cached for a day under the data folder: the list comes over the network."""
+    cached = read_json_file(agy_catalog_path())
+    fresh = now_epoch - float(cached.get("fetched", 0) or 0) < CATALOG_MAX_AGE_SECONDS
+    if cached.get("models") and (fresh or not refresh or not agy):
+        return cached["models"]
+    if not agy or not refresh:
+        return cached.get("models") or []
+    try:
+        out = subprocess.run([agy, "models"], capture_output=True, text=True, timeout=AGY_MODELS_TIMEOUT_SECONDS, env=env, stdin=subprocess.DEVNULL, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return cached.get("models") or []
+    models = [{"id": m.group(1), "name": m.group(2).strip()} for m in map(AGY_MODEL_ROW.match, out.stdout.splitlines()) if m]
+    if models:
+        agy_catalog_path().parent.mkdir(parents=True, exist_ok=True)
+        agy_catalog_path().write_text(json.dumps({"fetched": now_epoch, "models": models}), encoding="utf-8")
+    return models or cached.get("models") or []
+
+
+def gemini_families(models: list[dict]) -> list[dict]:
+    """Antigravity lists one id per model and effort (gemini-4-neon-high); the popup picks the two apart."""
+    families: dict[str, dict] = {}
+    for model in models:
+        match = GEMINI_FAMILY_ID.match(model.get("id", ""))
+        if match:
+            base, effort = match.groups()
+            name = re.sub(r"\s*\([^)]*\)\s*$", "", model.get("name", "")) or base
+            families.setdefault(base, {"id": base, "name": name, "efforts": []})["efforts"].append(effort)
+    order = list(EFFORTS)
+    return [{**f, "efforts": sorted(f["efforts"], key=order.index)} for f in families.values()]
+
+
+def choice_args(exe: str, model: str | None, effort: str | None, agy_ids: set[str] | None = None) -> list[str]:
+    """Flags that make a CLI run the chosen model at the chosen effort; they go before its own arguments."""
+    if exe == "claude":
+        return [*(["--model", model] if model else []), *(["--effort", effort] if effort else [])]
+    if exe == "codex":
+        return [*(["-m", model] if model else []), *(["-c", f"model_reasoning_effort={effort}"] if effort else [])]
+    if exe == "agy":
+        combined = f"{model}-{effort}" if model and effort else None
+        if combined and combined in (agy_ids or set()):
+            return ["--model", combined]
+        return [*(["--model", model] if model else []), *(["--effort", effort] if effort else [])]
+    return []                                                          # the Gemini CLI names models its own way; its settings decide
+
+
+def with_choice(cli: dict, model: str | None, effort: str | None, agy_ids: set[str] | None = None) -> dict:
+    return {**cli, "args": [*choice_args(cli.get("exe", ""), model, effort, agy_ids), *cli.get("args", [])]}
+
+
+def codex_trusts(folder: Path, env: dict, home: Path | None = None) -> bool:
+    """Whether Codex's user config marks this exact folder trusted: Codex reads a folder's .codex/config.toml only then."""
+    path = Path(env.get("CODEX_HOME") or (home or Path.home()) / ".codex") / "config.toml"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    keys = {str(folder), str(folder.resolve()) if folder.exists() else str(folder)}
+    for key in keys:
+        quoted = (r'"' + re.escape(key.replace("\\", "\\\\")) + r'"', r"'" + re.escape(key) + r"'")   # basic or literal TOML string
+        block = re.search(r'^\[projects\.(?:' + "|".join(quoted) + r')\]\s*\n((?:(?!\[).*\n?)*)', text, re.M)
+        if block and re.search(r'^\s*trust_level\s*=\s*"trusted"', block.group(1), re.M):
+            return True
+    return False
+
+
+def write_codex_project_config(folder: Path, model: str | None, effort: str | None) -> Path | None:
+    """The chosen model and effort as the folder's Codex project config; no choice removes the file this tool wrote."""
+    path = folder / ".codex" / "config.toml"
+    if not model and not effort:
+        try:
+            if path.read_text(encoding="utf-8").startswith(CODEX_PROJECT_HEADER):
+                path.unlink()
+        except OSError:
+            pass
+        return None
+    lines = [CODEX_PROJECT_HEADER, *([f'model = "{model}"'] if model else []), *([f'model_reasoning_effort = "{effort}"'] if effort else [])]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def detect(config: dict, refresh_catalog: bool = False) -> dict:
     search_path = augmented_path(os.environ.get("PATH", ""), extra_bin_dirs())
     env = tool_environment(search_path)
     names = ["herdr", "rex", *dict.fromkeys(exe for _p, exe, _n, _a in CLI_TOOLS)]
@@ -380,7 +521,7 @@ def detect(config: dict) -> dict:
     clis = provider_clis(paths)
     editors = all_editors(env, paths)
     claude_editors = [{"name": e["name"], "scheme": e["scheme"]} for e in editors if e["kind"] == "vscode" and e["claude"]]
-    return {"ok": True, "host_version": HOST_VERSION, "platform": sys.platform, "claude_path": paths["claude"], "herdr_path": herdr, "herdr_running": running, "rex_path": rex, "rex_running": bool(rex) and rex_server_running(rex, env), "clis": clis, "claude_app": claude_app_installed(env), "codex_app": codex_app_installed(env), "editors": editors, "ide_editors": claude_editors, "models": configured_models(env, clis), "data_dir": str(DATA_DIR), "env": env}
+    return {"ok": True, "host_version": HOST_VERSION, "platform": sys.platform, "claude_path": paths["claude"], "herdr_path": herdr, "herdr_running": running, "rex_path": rex, "rex_running": bool(rex) and rex_server_running(rex, env), "clis": clis, "claude_app": claude_app_installed(env), "codex_app": codex_app_installed(env), "editors": editors, "ide_editors": claude_editors, "models": configured_models(env, clis), "catalog": {"codex": codex_catalog(env), "gemini": gemini_families(agy_models(paths.get("agy"), env, time.time(), refresh=refresh_catalog))}, "codex_trusted": codex_trusts(DATA_DIR, env), "data_dir": str(DATA_DIR), "env": env}
 
 
 def claude_cli(found: dict) -> dict:
@@ -703,9 +844,12 @@ def url_opener(url: str, env: dict) -> list[str] | None:
     return [opener, "open", url] if Path(opener).name == "gio" else [opener, url]
 
 
-def claude_app_link(prefill: str) -> str:
-    """New-chat link with the message box filled in, as the app's own "Ask Claude" service builds it."""
+def claude_app_link(prefill: str, model: str | None = None) -> str:
+    """New-chat link with the message box filled in, as the app's own "Ask Claude" service builds it.
+    claude.ai reads ?model= as a full model id (claude-opus-5-5); an alias such as "opus" is ignored."""
     query = {"q": prefill[:APP_PREFILL_MAX_CHARS], "surface": "chat"} if prefill else {"surface": "chat"}
+    if model:
+        query["model"] = model
     url = f"{CLAUDE_APP_URL}?{urllib.parse.urlencode(query, quote_via=urllib.parse.quote)}"
     if len(url) > APP_URL_MAX_CHARS:
         raise ValueError(f"Claude app link too long ({len(url)} chars, limit {APP_URL_MAX_CHARS})")
@@ -721,10 +865,10 @@ def open_url(url: str, env: dict) -> None:
         detached_popen(argv, env, DATA_DIR)
 
 
-def open_claude_app(env: dict, prefill: str = "") -> dict:
+def open_claude_app(env: dict, prefill: str = "", model: str | None = None) -> dict:
     if not claude_app_installed(env):
         return {"ok": False, "reason": "no-app", "message": "The Claude desktop app is not installed on this machine."}
-    open_url(claude_app_link(prefill), env)
+    open_url(claude_app_link(prefill, model), env)
     return {"ok": True, "route": "app", "message": "Claude app opened on a new chat."}
 
 
@@ -738,14 +882,20 @@ def codex_app_link(prompt: str, workspace: Path) -> str:
 
 
 def open_codex_app(message: dict, now: dt.datetime, env: dict) -> dict:
+    model, effort = check_choice(message.get("model"), message.get("effort"))
     if not codex_app_installed(env):
         return {"ok": False, "reason": "no-app", "message": "The Codex desktop app (ChatGPT) is not installed on this machine."}
     sweep({"env": env}, now.timestamp())
     job = validate_job(message)
     path = write_transcript(job, now)
     prompt = cli_prompt(str(path.absolute()), job["bullets"], check_safe=False)
+    written = write_codex_project_config(DATA_DIR, model, effort)
     open_url(codex_app_link(prompt, DATA_DIR), env)
-    return {"ok": True, "route": "app", "message": "Codex app opened on a new thread with the prompt filled in. Press Enter there to send it.", "transcript_path": str(path)}
+    message_text = "Codex app opened on a new thread with the prompt filled in. Press Enter there to send it."
+    trusted = codex_trusts(DATA_DIR, env)
+    if written and not trusted:
+        message_text += f" Codex ignores the chosen model and effort until it trusts {DATA_DIR}: run install.py again, or trust the folder when Codex asks."
+    return {"ok": True, "route": "app", "message": message_text, "transcript_path": str(path), "choice_applied": bool(written) and trusted}
 
 
 ###############################################################################
@@ -971,10 +1121,15 @@ def summarize(message: dict, config: dict, now: dt.datetime) -> dict:
     provider = message.get("provider") or DEFAULT_PROVIDER
     if provider not in PROVIDERS:
         raise ValueError(f"provider must be one of {PROVIDERS}, got {provider!r}")
+    model, effort = check_choice(message.get("model"), message.get("effort"))
     found = detect(config)
     cli = claude_cli(found) if provider == "claude" else (found.get("clis") or {}).get(provider)
     if not cli or not cli.get("path"):
         return {"ok": False, "reason": f"no-{provider}", "message": MISSING_CLI[provider], "detect": public_detection(found)}
+    agy_ids = {m["id"] for m in agy_models(found.get("clis", {}).get("gemini", {}).get("path") if cli.get("exe") == "agy" else None, found["env"], time.time(), refresh=False)} if cli.get("exe") == "agy" else None
+    cli = with_choice(cli, model, effort, agy_ids)
+    if provider == "codex":
+        write_codex_project_config(DATA_DIR, None, None)  # an old app choice must not override this run's flags or defaults
     sweep(found, now.timestamp())
     job = validate_job(message)
     path = write_transcript(job, now)
@@ -997,7 +1152,7 @@ def summarize(message: dict, config: dict, now: dt.datetime) -> dict:
 def handle(message: dict, config: dict) -> dict:
     kind = message.get("type")
     if kind == "detect":
-        found = detect(config)
+        found = detect(config, refresh_catalog=bool(message.get("refresh")))
         sweep(found, time.time())
         return public_detection(found)
     if kind == "summarize":
@@ -1009,7 +1164,7 @@ def handle(message: dict, config: dict) -> dict:
         search_path = augmented_path(os.environ.get("PATH", ""), extra_bin_dirs())
         if message.get("provider") == "codex":
             return open_codex_app(message, dt.datetime.now().astimezone(), tool_environment(search_path))
-        return open_claude_app(tool_environment(search_path), str(message.get("prefill", "")))
+        return open_claude_app(tool_environment(search_path), str(message.get("prefill", "")), check_choice(message.get("model"), None)[0])
     if kind == "ping":
         return {"ok": True, "host_version": HOST_VERSION}
     return {"ok": False, "reason": "bad-request", "message": f"unknown request type {kind!r}"}

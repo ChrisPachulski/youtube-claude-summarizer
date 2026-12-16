@@ -611,9 +611,9 @@ def test_claude_app_detection_on_mac_falls_back_to_spotlight(host, tmp_path, mon
 
 
 def test_handle_open_app_routes_to_open_claude_app(host, monkeypatch):
-    monkeypatch.setattr(host, "open_claude_app", lambda env, prefill: {"ok": True, "route": "app", "path": env["PATH"], "prefill": prefill})
-    reply = host.handle({"type": "open-app", "prefill": "Summarize it"}, {})
-    assert reply["ok"] and reply["route"] == "app" and reply["path"] and reply["prefill"] == "Summarize it"
+    monkeypatch.setattr(host, "open_claude_app", lambda env, prefill, model=None: {"ok": True, "route": "app", "path": env["PATH"], "prefill": prefill, "model": model})
+    reply = host.handle({"type": "open-app", "prefill": "Summarize it", "model": "claude-haiku-5-5"}, {})
+    assert reply["ok"] and reply["route"] == "app" and reply["path"] and reply["prefill"] == "Summarize it" and reply["model"] == "claude-haiku-5-5"
 
 
 def test_claude_app_link_caps_q_like_the_app_and_refuses_overlong_links(host):
@@ -1013,9 +1013,9 @@ def test_models_read_claude_codex_and_gemini_settings(host, tmp_path):
     (tmp_path / ".gemini" / "settings.json").write_text('{"model": {"name": "gemini-4-neon"}}')
     clis = {"gemini": {"exe": "gemini"}}
     assert host.configured_models({}, clis, tmp_path) == {
-        "claude": {"id": "claude-opus-5-5", "source": "Claude Code settings"},
-        "codex": {"id": "gpt-6.2-sol", "source": "Codex config"},
-        "gemini": {"id": "gemini-4-neon", "source": "Gemini CLI settings"},
+        "claude": {"id": "claude-opus-5-5", "effort": None, "source": "Claude Code settings"},
+        "codex": {"id": "gpt-6.2-sol", "effort": None, "source": "Codex config"},
+        "gemini": {"id": "gemini-4-neon", "effort": None, "source": "Gemini CLI settings"},
     }
 
 
@@ -1026,9 +1026,9 @@ def test_models_env_wins_and_a_profile_model_is_not_the_default(host, tmp_path):
     (tmp_path / ".codex" / "config.toml").write_text('[profiles.fast]\nmodel = "gpt-6-luna"\n')
     env = {"ANTHROPIC_MODEL": "sonnet", "GEMINI_MODEL": "gemini-4-carbon"}
     models = host.configured_models(env, {"gemini": {"exe": "gemini"}}, tmp_path)
-    assert models["claude"] == {"id": "sonnet", "source": "ANTHROPIC_MODEL"}
+    assert models["claude"] == {"id": "sonnet", "effort": None, "source": "ANTHROPIC_MODEL"}
     assert models["codex"] is None
-    assert models["gemini"] == {"id": "gemini-4-carbon", "source": "Gemini CLI settings"}
+    assert models["gemini"] == {"id": "gemini-4-carbon", "effort": None, "source": "Gemini CLI settings"}
 
 
 def test_models_take_antigravitys_last_used_model_from_its_newest_log(host, tmp_path):
@@ -1040,8 +1040,127 @@ def test_models_take_antigravitys_last_used_model_from_its_newest_log(host, tmp_
     newest.write_text(line.format("Gemini 4 Neon (Medium)") + line.format("Gemini 4 Neon (High)"))
     import os
     os.utime(logs / "cli-1.log", (1, 1))
-    assert host.configured_models({}, {"gemini": {"exe": "agy"}}, tmp_path)["gemini"] == {"id": "Gemini 4 Neon (High)", "source": "last used in Antigravity"}
+    assert host.configured_models({}, {"gemini": {"exe": "agy"}}, tmp_path)["gemini"] == {"id": "Gemini 4 Neon (High)", "effort": None, "source": "last used in Antigravity"}
+
+
+def test_models_name_antigravitys_default_from_its_model_list_once_fetched(host, tmp_path):
+    logs = tmp_path / ".gemini" / "antigravity-cli" / "log"
+    logs.mkdir(parents=True)
+    (logs / "cli.log").write_text('Propagating selected model override to backend: label="Gemini 4 Neon (Low)"\n')
+    host.agy_catalog_path().write_text(json.dumps({"fetched": 1, "models": [{"id": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"}]}))
+    assert host.configured_models({}, {"gemini": {"exe": "agy"}}, tmp_path)["gemini"] == {"id": "Gemini 4 Neon (High)", "effort": None, "source": "Antigravity's default"}
 
 
 def test_models_are_none_when_nothing_is_set(host, tmp_path):
     assert host.configured_models({}, {"gemini": {"exe": "agy"}}, tmp_path) == {"claude": None, "codex": None, "gemini": None}
+
+
+
+# ---- chosen model and effort ----
+
+
+def test_check_choice_refuses_anything_that_could_act_as_a_flag_or_path(host):
+    assert host.check_choice("claude-opus-5-5", "high") == ("claude-opus-5-5", "high")
+    assert host.check_choice("", None) == (None, None)
+    for bad in ("--dangerously-skip-permissions", "../x", "opus high", "a" * 81, 5):
+        with pytest.raises(ValueError):
+            host.check_choice(bad, None)
+    with pytest.raises(ValueError):
+        host.check_choice(None, "extreme")
+
+
+def test_choice_args_per_cli_go_before_the_clis_own_arguments(host):
+    assert host.choice_args("claude", "opus", "xhigh") == ["--model", "opus", "--effort", "xhigh"]
+    assert host.choice_args("codex", "gpt-6.1-terra", "high") == ["-m", "gpt-6.1-terra", "-c", "model_reasoning_effort=high"]
+    assert host.choice_args("agy", "gemini-4-neon", "high", {"gemini-4-neon-high"}) == ["--model", "gemini-4-neon-high"]
+    assert host.choice_args("agy", "gemini-4-neon", "max", {"gemini-4-neon-high"}) == ["--model", "gemini-4-neon", "--effort", "max"]
+    assert host.choice_args("agy", None, "low") == ["--effort", "low"]
+    assert host.choice_args("gemini", "gemini-4-neon", "high") == []
+    assert host.choice_args("claude", None, None) == []
+    cli = {"exe": "agy", "args": ["-i"], "path": "/bin/agy"}
+    assert host.with_choice(cli, "gemini-4-carbon", "low", {"gemini-4-carbon-low"})["args"] == ["--model", "gemini-4-carbon-low", "-i"]
+
+
+def test_codex_catalog_lists_the_pickers_models_with_their_efforts(host, tmp_path):
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex" / "models_cache.json").write_text(json.dumps({"models": [
+        {"slug": "gpt-6.2-sol", "display_name": "GPT-6.2-Sol", "visibility": "list", "priority": 3, "default_reasoning_level": "low", "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}, {"effort": "ultra"}]},
+        {"slug": "gpt-reserve", "display_name": "GPT-Reserve", "visibility": "hide", "priority": 4},
+        {"slug": "gpt-6.3-astra", "display_name": "GPT-6.3-Astra", "visibility": "list", "priority": 1, "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "persistent"}]},
+    ]}))
+    assert host.codex_catalog({}, tmp_path) == [
+        {"id": "gpt-6.3-astra", "name": "GPT-6.3-Astra", "efforts": ["medium"], "default_effort": None},
+        {"id": "gpt-6.2-sol", "name": "GPT-6.2-Sol", "efforts": ["low", "high", "ultra"], "default_effort": "low"},
+    ]
+
+
+def test_agy_models_are_cached_for_a_day_and_grouped_into_families(host, tmp_path, monkeypatch):
+    calls = []
+    listing = "Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-4-carbon-medium\tGemini 4 Carbon (Medium)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\ngemini-pro-orchestrator\tOrchestrator (Carbon)\n"
+    monkeypatch.setattr(host.subprocess, "run", lambda argv, **kw: calls.append(argv) or subprocess.CompletedProcess(argv, 0, listing, ""))
+    models = host.agy_models("/bin/agy", {}, 1000.0)
+    assert len(models) == 5 and calls == [["/bin/agy", "models"]]
+    assert host.agy_models("/bin/agy", {}, 1000.0 + 3600) == models and len(calls) == 1
+    assert host.agy_models("/bin/agy", {}, 1000.0 + 90000, refresh=False) == models and len(calls) == 1
+    assert host.gemini_families(models) == [
+        {"id": "gemini-4-neon", "name": "Gemini 4 Neon", "efforts": ["low", "high"]},
+        {"id": "gemini-4-carbon", "name": "Gemini 4 Carbon", "efforts": ["medium"]},
+    ]
+
+
+def test_codex_project_config_is_written_for_a_choice_and_removed_for_default(host, tmp_path):
+    path = host.write_codex_project_config(tmp_path, "gpt-6.1-terra", "high")
+    assert path.read_text().splitlines()[1:] == ['model = "gpt-6.1-terra"', 'model_reasoning_effort = "high"']
+    assert host.write_codex_project_config(tmp_path, None, None) is None and not path.exists()
+    path.parent.mkdir(exist_ok=True)
+    path.write_text('model = "mine"\n')
+    host.write_codex_project_config(tmp_path, None, None)
+    assert path.read_text() == 'model = "mine"\n'
+
+
+def test_codex_trust_is_read_for_the_exact_folder_only(host, tmp_path):
+    (tmp_path / ".codex").mkdir()
+    folder = tmp_path / "data"
+    config = tmp_path / ".codex" / "config.toml"
+    config.write_text(f'model = "x"\n\n[projects."{tmp_path}"]\ntrust_level = "trusted"\n')
+    assert host.codex_trusts(folder, {}, tmp_path) is False
+    config.write_text(config.read_text() + f'\n[projects."{folder}"]\ntrust_level = "trusted"\n')
+    assert host.codex_trusts(folder, {}, tmp_path) is True
+    config.write_text(f"[projects.'{folder}']\ntrust_level = \"trusted\"\n")
+    assert host.codex_trusts(folder, {}, tmp_path) is True
+
+
+def test_summarize_puts_the_choice_on_the_cli_and_clears_an_old_codex_app_choice(host, tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(host, "detect", lambda _c, refresh_catalog=False: {**found(tmp_path), "clis": {"codex": {"path": "/bin/codex", "exe": "codex", "name": "Codex CLI", "args": []}}, "herdr_running": False})
+    monkeypatch.setattr(host, "launch_terminal", lambda f, prompt, now, cli=None: seen.update(cli=cli) or {"route": "terminal"})
+    host.write_codex_project_config(host.DATA_DIR, "gpt-6-luna", "low")
+    reply = host.summarize({"type": "summarize", "route": "terminal", "provider": "codex", "model": "gpt-6.2-sol", "effort": "xhigh", **JOB}, {}, NOW)
+    assert reply["ok"] and seen["cli"]["args"] == ["-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=xhigh"]
+    assert not (host.DATA_DIR / ".codex" / "config.toml").exists()
+    with pytest.raises(ValueError):
+        host.summarize({"type": "summarize", "route": "terminal", "provider": "codex", "model": "-x", **JOB}, {}, NOW)
+
+
+def test_claude_app_link_names_the_model(host):
+    assert "model=claude-opus-5-5" in host.claude_app_link("hi", "claude-opus-5-5")
+    assert "model=" not in host.claude_app_link("hi")
+
+
+def test_models_report_the_default_effort_too(host, tmp_path):
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.json").write_text('{"effortLevel": "high"}')
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex" / "config.toml").write_text('model = "gpt-6.3-astra"\nmodel_reasoning_effort = "max"\n')
+    models = host.configured_models({"CLAUDE_CODE_EFFORT_LEVEL": "low"}, {}, tmp_path)
+    assert models["claude"] == {"id": None, "effort": "low", "source": "Claude Code settings"}
+    assert models["codex"] == {"id": "gpt-6.3-astra", "effort": "max", "source": "Codex config"}
+
+
+def test_detect_fetches_the_agy_list_only_when_asked(host, tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(host, "detect", lambda config, refresh_catalog=False: seen.append(refresh_catalog) or {"ok": True, "env": {}})
+    monkeypatch.setattr(host, "sweep", lambda *a: None)
+    host.handle({"type": "detect"}, {})
+    host.handle({"type": "detect", "refresh": True}, {})
+    assert seen == [False, True]

@@ -22,7 +22,7 @@
 //              Every other route falls back to it.
 
 import { appHandoff, buildBrowserParts, buildDocument, CUSTOM, DEFAULT_BULLETS, isLength } from './prompt.js';
-import { APP_NAMES, availableRoutes, DEFAULT_PROVIDER, editorIdOf, isEditorRoute, isProvider, pickRoute, PROVIDERS, routeKey, routeLabels, routeName, WEB } from './routes.js';
+import { APP_NAMES, availableRoutes, choiceKeys, claudeFullId, cleanChoice, DEFAULT_PROVIDER, editorIdOf, isEditorRoute, isProvider, pickRoute, PROVIDERS, routeKey, routeLabels, routeName, WEB, webChoice } from './routes.js';
 
 export { availableRoutes, pickRoute, ROUTES } from './routes.js';
 
@@ -75,20 +75,24 @@ export function olderVersion(version, minimum) {
 
 // The model to use: the one asked for, else the stored one, else Claude.
 async function storedChoices(requested) {
-  const stored = await chrome.storage.local.get(['forceRoute', 'provider', ...PROVIDERS.map(routeKey)]);
+  const choiceNames = PROVIDERS.flatMap((p) => Object.values(choiceKeys(p)));
+  const stored = await chrome.storage.local.get(['forceRoute', 'provider', 'claudeSeen', ...PROVIDERS.map(routeKey), ...choiceNames]);
   const provider = isProvider(requested) ? requested : isProvider(stored.provider) ? stored.provider : DEFAULT_PROVIDER;
   const preferences = Object.fromEntries(PROVIDERS.map((p) => [p, stored[routeKey(p)] || null]));
-  return { provider, preferences, forceRoute: stored.forceRoute };
+  // The model and effort the popup picked per provider; empty means Default.
+  const picked = Object.fromEntries(PROVIDERS.map((p) => [p, { model: stored[choiceKeys(p).model] || null, effort: stored[choiceKeys(p).effort] || null }]));
+  return { provider, preferences, picked, claudeSeen: stored.claudeSeen || {}, forceRoute: stored.forceRoute };
 }
 
-async function detectRoute(requestedProvider) {
-  const { provider, preferences, forceRoute } = await storedChoices(requestedProvider);
+// refresh: the popup asks the helper to re-read slow model lists (agy models); a summary never waits on that.
+async function detectRoute(requestedProvider, refresh = false) {
+  const { provider, preferences, picked, claudeSeen, forceRoute } = await storedChoices(requestedProvider);
   const preference = preferences[provider];
-  const finish = (r) => ({ ...r, provider, preferences, preference, labels: routeLabels(provider, r.detect), available: availableRoutes(r.detect, provider), chosen: pickRoute(availableRoutes(r.detect, provider), preference) });
+  const finish = (r) => ({ ...r, provider, preferences, preference, claudeSeen, choices: Object.fromEntries(PROVIDERS.map((p) => [p, cleanChoice(p, r.detect, picked[p])])), labels: routeLabels(provider, r.detect), available: availableRoutes(r.detect, provider), chosen: pickRoute(availableRoutes(r.detect, provider), preference) });
   // Developer override, see README.
   if (forceRoute === 'browser') return finish({ route: 'browser', detect: null, host: false, error: 'forced to the website by forceRoute' });
   try {
-    const found = await nativeRequest({ type: 'detect' }, DETECT_TIMEOUT_MS);
+    const found = await nativeRequest(refresh ? { type: 'detect', refresh: true } : { type: 'detect' }, DETECT_TIMEOUT_MS);
     return finish({ route: 'browser', host: true, detect: found, helperOutdated: olderVersion(found?.host_version, MIN_HOST_VERSION) });
   } catch (err) {
     return finish({ route: 'browser', detect: null, host: false, error: err.message });
@@ -137,16 +141,17 @@ export async function copyToClipboard(text) {
   }
 }
 
-async function openClaudeApp(video, length, customPrompt) {
+async function openClaudeApp(video, length, customPrompt, choice = {}, claudeSeen = {}) {
   const { prefill, clipboard } = appHandoff(video, length, customPrompt);
   if (clipboard) await copyToClipboard(clipboard);
-  const reply = await nativeRequest({ type: 'open-app', prefill }, DETECT_TIMEOUT_MS);
+  const model = claudeFullId(choice.model, claudeSeen);
+  const reply = await nativeRequest({ type: 'open-app', prefill, ...(model ? { model } : {}) }, DETECT_TIMEOUT_MS);
   return { ...reply, pasteNeeded: Boolean(clipboard) };
 }
 
 // Codex desktop app: the helper writes the transcript file and opens a thread whose prompt points at it.
-async function openCodexApp(video, length, customPrompt) {
-  const job = { type: 'open-app', provider: 'codex', video_id: video.videoId, title: video.title, bullets: length, document: buildDocument(video, length, customPrompt) };
+async function openCodexApp(video, length, customPrompt, choice = {}) {
+  const job = { type: 'open-app', provider: 'codex', video_id: video.videoId, title: video.title, bullets: length, document: buildDocument(video, length, customPrompt), model: choice.model || undefined, effort: choice.effort || undefined };
   return nativeRequest(job, SUMMARIZE_TIMEOUT_MS);
 }
 
@@ -214,12 +219,20 @@ export async function sweepJobs(now = Date.now()) {
   return stale;
 }
 
-async function openWeb(provider, video, length, customPrompt) {
+// claude.ai selects a model from ?model=<full id>; the content script picks the rest from the site's menus.
+export function webUrl(provider, choice) {
+  const url = new URL(WEB[provider].url);
+  if (provider === 'claude' && choice?.fullId) url.searchParams.set('model', choice.fullId);
+  return url.toString();
+}
+
+async function openWeb(provider, video, length, customPrompt, choice = {}, claudeSeen = {}) {
   await sweepJobs();
   const token = crypto.randomUUID();
-  const job = { ...buildBrowserParts(video, length, customPrompt), created: Date.now(), title: video.title, site: WEB[provider].site };
+  const pick = webChoice(provider, choice, claudeSeen);
+  const job = { ...buildBrowserParts(video, length, customPrompt), created: Date.now(), title: video.title, site: WEB[provider].site, choice: pick };
   await chrome.storage.session.set({ [`job:${token}`]: job });
-  const tab = await chrome.tabs.create({ url: `${WEB[provider].url}#yt-claude=${token}`, active: true });
+  const tab = await chrome.tabs.create({ url: `${webUrl(provider, pick)}#yt-claude=${token}`, active: true });
   await chrome.windows.update(tab.windowId, { focused: true, drawAttention: true }).catch(() => {});
   await chrome.storage.session.set({ [`tabjob:${tab.id}`]: token });
 }
@@ -278,20 +291,24 @@ async function summarizeTab(tab, options = {}) {
     const detection = await detectRoute(options.provider);
     const { provider, labels } = detection;
     const route = pickRoute(detection.available, options.route ?? detection.preference);
+    const choice = 'model' in options || 'effort' in options
+      ? cleanChoice(provider, detection.detect, { model: options.model, effort: options.effort })
+      : detection.choices?.[provider] || { model: null, effort: null };
+    const claudeSeen = detection.claudeSeen || {};
     const site = WEB[provider].site;
     let fallbackReason = null;
     if (route === 'app' && provider === 'codex') {
       progress(`Opening ${labels.app}...`);
-      const reply = await openCodexApp(video, length, customPrompt).catch((err) => ({ ok: false, message: err.message }));
+      const reply = await openCodexApp(video, length, customPrompt, choice).catch((err) => ({ ok: false, message: err.message }));
       if (reply.ok) {
-        done(`Codex app opened for the ${what} summary of "${video.title}": the prompt is filled in. Press Enter there to send it.`);
+        done(`Codex app opened for the ${what} summary of "${video.title}": ${reply.message || 'the prompt is filled in. Press Enter there to send it.'}`);
         return { ok: true, route: 'app', provider, ...reply };
       }
       fallbackReason = `${APP_NAMES.codex} failed: ${reply.message}`;
       progress(`${fallbackReason}. Using ${site} instead...`);
     } else if (route === 'app') {
       progress(`Opening ${labels.app}...`);
-      const reply = await openClaudeApp(video, length, customPrompt).catch((err) => ({ ok: false, message: err.message }));
+      const reply = await openClaudeApp(video, length, customPrompt, choice, claudeSeen).catch((err) => ({ ok: false, message: err.message }));
       if (reply.ok) {
         const paste = (await chrome.runtime.getPlatformInfo()).os === 'mac' ? 'Cmd+V' : 'Ctrl+V';
         const next = reply.pasteNeeded
@@ -304,7 +321,7 @@ async function summarizeTab(tab, options = {}) {
       progress(`${fallbackReason}. Using ${site} instead...`);
     } else if (route !== 'browser') {
       progress(`Opening ${labels[route]}...`);
-      const job = { type: isEditorRoute(route) ? 'open-ide' : 'summarize', route: isEditorRoute(route) ? 'ide' : route, editor: editorIdOf(route) || undefined, provider, video_id: video.videoId, title: video.title, bullets: length, document: buildDocument(video, length, customPrompt) };
+      const job = { type: isEditorRoute(route) ? 'open-ide' : 'summarize', route: isEditorRoute(route) ? 'ide' : route, editor: editorIdOf(route) || undefined, provider, video_id: video.videoId, title: video.title, bullets: length, document: buildDocument(video, length, customPrompt), ...(isEditorRoute(route) ? {} : { model: choice.model || undefined, effort: choice.effort || undefined }) };
       const reply = await nativeRequest(job, SUMMARIZE_TIMEOUT_MS).catch((err) => ({ ok: false, message: err.message }));
       if (reply.ok) {
         if (isEditorRoute(route)) {
@@ -321,7 +338,7 @@ async function summarizeTab(tab, options = {}) {
       fallbackReason = `${routeName(provider, route, detection.detect)} failed: ${reply.message}`;
       progress(`${fallbackReason}. Using ${site} instead...`);
     }
-    await openWeb(provider, video, length, customPrompt);
+    await openWeb(provider, video, length, customPrompt, choice, claudeSeen);
     // The popup closes when the website takes focus, so the reason also goes in a notification that stays.
     if (fallbackReason) notify(`YouTube summary sent to ${site} instead`, fallbackReason);
     broadcast({ state: 'working', text: fallbackReason ? `${fallbackReason}. Opened ${site} instead; sending the transcript...` : `Opened ${site}; sending the transcript...` });
@@ -383,9 +400,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   };
   switch (message?.type) {
     case 'detect':
-      return reply(detectRoute(message.provider).then((r) => ({ ...r, label: r.labels[r.chosen] })));
+      return reply(detectRoute(message.provider, true).then((r) => ({ ...r, label: r.labels[r.chosen] })));
     case 'summarize':
       return reply(chrome.tabs.get(message.tabId).then((tab) => summarizeTab(tab, { bullets: message.bullets, customPrompt: message.customPrompt, provider: message.provider, route: message.route })));
+    case 'claude-models':
+      // Full ids claude.ai's menu showed, so the Claude app link names the newest of each family.
+      if (sender.tab?.url && siteMatches({ site: 'claude.ai' }, sender.tab.url) && message.ids && typeof message.ids === 'object') {
+        const ids = Object.fromEntries(Object.entries(message.ids).filter(([k, v]) => /^[a-z]+$/.test(k) && /^claude-[a-z0-9-]+$/.test(String(v))));
+        chrome.storage.local.set({ claudeSeen: ids }).catch(() => {});
+      }
+      return false;
     case 'claude-claim-job':
       return reply(claimJob(message.token, sender.tab).then((job) => ({ job })));
     case 'claude-job-result':

@@ -86,6 +86,170 @@
     document.execCommand('insertText', false, text);
   }
 
+  // ---- the model and effort picked in the popup, chosen in the site's own menus ----
+
+  const MENU_WAIT_MS = 3000;
+  const textOf = (el) => (el?.textContent || '').replace(/\s+/g, ' ').trim();
+  const visible = (el) => !el.closest('[inert], [aria-hidden="true"]');
+  const menuItems = (root = document) => [...root.querySelectorAll('[role="menuitem"], [role="menuitemradio"]')].filter(visible);
+
+  // Radix menus open and select on pointer events, not on a bare click().
+  function press(el) {
+    const init = { bubbles: true, cancelable: true, pointerType: 'mouse', button: 0 };
+    el.dispatchEvent(new PointerEvent('pointerdown', init));
+    el.dispatchEvent(new MouseEvent('mousedown', init));
+    el.dispatchEvent(new PointerEvent('pointerup', init));
+    el.dispatchEvent(new MouseEvent('mouseup', init));
+    el.click();
+  }
+
+  const closeMenus = () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+
+  async function openMenu(button) {
+    closeMenus();
+    await sleep(150);
+    press(button);
+    return waitFor(() => menuItems().length && document.querySelector('[role="menu"]'), MENU_WAIT_MS, 100);
+  }
+
+  async function openSubmenu(trigger) {
+    const before = document.querySelectorAll('[role="menu"]').length;
+    trigger.focus();
+    trigger.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }));
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    await waitFor(() => document.querySelectorAll('[role="menu"]').length > before, MENU_WAIT_MS, 100);
+    const menus = [...document.querySelectorAll('[role="menu"]')];
+    return menus[menus.length - 1];
+  }
+
+  // Which of a slider's levels an effort means, by name, else by position.
+  const EFFORT_WORDS = { none: ['none', 'instant'], low: ['low', 'light', 'instant'], medium: ['medium', 'standard'], high: ['high'], xhigh: ['extra high', 'extra', 'xhigh', 'heavy'], max: ['max', 'maximum', 'pro'], ultra: ['ultra', 'pro'] };
+  const EFFORT_RANK = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+  function levelFor(effort, names) {
+    const words = EFFORT_WORDS[effort] || [effort];
+    const named = names.findIndex((n) => words.includes(n.toLowerCase()));
+    if (named >= 0) return named;
+    const rank = Math.max(0, EFFORT_RANK.indexOf(effort));
+    return Math.round((rank / (EFFORT_RANK.length - 1)) * (names.length - 1));
+  }
+
+  const PICKERS = {
+    'claude.ai': {
+      button: () => document.querySelector('[data-testid="model-selector-dropdown"]'),
+      label: (b) => b.getAttribute('aria-label') || textOf(b),
+      // Full ids for the Claude app link: "Opus 5.5" is claude-opus-5-5.
+      learn(rows) {
+        const ids = {};
+        for (const row of rows) {
+          const m = textOf(row).match(/^([A-Z][a-z]+) (\d+)(?:\.(\d+))?/);
+          if (m) ids[m[1].toLowerCase()] = `claude-${m[1].toLowerCase()}-${m[2]}${m[3] ? `-${m[3]}` : ''}`;
+        }
+        if (Object.keys(ids).length) chrome.runtime.sendMessage({ type: 'claude-models', ids }).catch(() => {});
+      },
+      async model(choice) {
+        const button = this.button();
+        if (this.label(button).includes(choice.modelLabel)) return true;   // ?model= in the URL already chose it
+        await openMenu(button);
+        const rows = menuItems().filter((i) => i.getAttribute('role') === 'menuitemradio');
+        this.learn(rows);
+        const row = rows.find((i) => textOf(i).startsWith(choice.modelLabel));
+        if (!row) return false;
+        press(row);
+        await sleep(400);
+        return this.label(this.button()).includes(choice.modelLabel);
+      },
+      async effort(choice) {
+        const words = (l) => l.split(/\s+/);
+        if (words(this.label(this.button())).includes(choice.effortLabel)) return true;
+        await openMenu(this.button());
+        this.learn(menuItems().filter((i) => i.getAttribute('role') === 'menuitemradio'));
+        const trigger = menuItems().find((i) => textOf(i).startsWith('Effort'));
+        if (!trigger) return false;
+        const sub = await openSubmenu(trigger);
+        const row = sub && menuItems(sub).find((i) => textOf(i).startsWith(choice.effortLabel));
+        if (!row) return false;
+        press(row);
+        await sleep(400);
+        closeMenus();
+        await sleep(200);
+        return words(this.label(this.button())).includes(choice.effortLabel);
+      },
+    },
+    'chatgpt.com': {
+      button: () => document.querySelector('button[aria-label="Select ChatGPT model"]'),
+      current: () => textOf(document.querySelector('[data-model-selection-label]')?.parentElement),
+      async model(choice) {
+        await openMenu(this.button());
+        const listRow = () => menuItems().find((i) => i.getAttribute('role') === 'menuitemradio' && textOf(i) === choice.modelLabel);
+        if (!listRow()) {
+          const toggle = document.querySelector('[data-model-picker-view-toggle="true"]');
+          if (toggle) press(toggle);
+          await waitFor(listRow, MENU_WAIT_MS, 100);
+        }
+        const row = listRow();
+        if (!row) return false;
+        if (row.getAttribute('aria-checked') !== 'true') press(row);
+        await sleep(500);
+        closeMenus();
+        await sleep(200);
+        await openMenu(this.button());
+        const ok = this.current().startsWith(choice.modelLabel.replace(/^GPT-/, ''));
+        closeMenus();
+        return ok;
+      },
+      // The Power slider: arrow keys step it, and its status says "High, 3 of 6."
+      async effort(choice) {
+        await openMenu(this.button());
+        const slider = await waitFor(() => document.querySelector('[data-reasoning-slider="true"]'), MENU_WAIT_MS, 100);
+        if (!slider) { closeMenus(); return false; }
+        const status = () => textOf(slider.closest('[data-model-picker-power-slider]')?.parentElement?.querySelector('[role="status"]') || document.querySelector('[data-model-picker-power-slider]')?.parentElement?.querySelector('[role="status"]'));
+        const parse = () => { const m = status().match(/^([^,]+), (\d+) of (\d+)/); return m ? { name: m[1], at: Number(m[2]), of: Number(m[3]) } : null; };
+        const step = async (key) => { slider.focus(); slider.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })); await sleep(250); };
+        let now = parse();
+        if (!now) { closeMenus(); return false; }
+        while (now.at > 1) { await step('ArrowLeft'); const next = parse(); if (!next || next.at === now.at) break; now = next; }
+        const names = [now.name];
+        while (names.length < now.of) { await step('ArrowRight'); const next = parse(); if (!next) break; names.push(next.name); }
+        const target = levelFor(choice.effort, names) + 1;
+        let at = parse()?.at || names.length;
+        while (at > target) { await step('ArrowLeft'); at -= 1; }
+        while (at < target) { await step('ArrowRight'); at += 1; }
+        const landed = parse();
+        closeMenus();
+        return Boolean(landed) && landed.at === target;
+      },
+    },
+    'gemini.google.com': {
+      button: () => document.querySelector('button[aria-label^="Selected model"]'),
+      async model(choice) {
+        if ((this.button()?.getAttribute('aria-label') || '').includes(choice.modelLabel)) return true;
+        await openMenu(this.button());
+        const row = menuItems().find((i) => i.getAttribute('role') === 'menuitemradio' && new RegExp(`\\b${choice.modelLabel}\\b`, 'i').test(textOf(i)));
+        if (!row) { closeMenus(); return false; }
+        press(row);
+        await sleep(500);
+        return (this.button()?.getAttribute('aria-label') || '').toLowerCase().includes(choice.modelLabel.toLowerCase()) || row.getAttribute('aria-checked') === 'true';
+      },
+    },
+  };
+
+  // Picks what it can and says what it could not; the summary is sent either way.
+  async function applyChoice(choice) {
+    const picker = PICKERS[SITE_NAME];
+    if (!choice || !picker || (!choice.modelLabel && !choice.effortLabel)) return [];
+    const button = await waitFor(() => picker.button(), 10000);
+    if (!button) return [`${SITE_NAME}'s model menu was not found, so it used its own choice`];
+    const missed = [];
+    for (const [kind, label] of [['model', choice.modelLabel], ['effort', choice.effortLabel]]) {
+      if (!label || !picker[kind]) continue;
+      const ok = await picker[kind](choice).catch(() => false);
+      closeMenus();
+      await sleep(200);
+      if (!ok) missed.push(`could not pick ${kind === 'model' ? label : `${label} effort`} in ${SITE_NAME}'s menu`);
+    }
+    return missed;
+  }
+
   function pasteText(editor, text) {
     editor.focus();
     const data = new DataTransfer();
@@ -113,6 +277,7 @@
       return;
     }
     await sleep(800);
+    const missed = await applyChoice(job.choice);
     replaceText(editor, job.instruction);
     await sleep(300);
     const handled = pasteText(editor, job.attachment);
@@ -125,7 +290,7 @@
     }
     button.click();
     sent = true;
-    report(true, `Summary requested on ${SITE_NAME}.`);
+    report(true, `Summary requested on ${SITE_NAME}.${missed.length ? ` Note: ${missed.join('; ')}.` : ''}`);
   }
 
   // Each site is a single-page app: logging in can land on the chat page without a page load,

@@ -141,3 +141,27 @@ def test_register_windows_writes_hkcu_key_per_browser(lib, monkeypatch, tmp_path
     assert rf"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\{lib.HOST_NAME}" in written
     assert set(written.values()) == {str(tmp_path / "m.json")}
     assert len(registered) == len(lib.WINDOWS_REGISTRY_ROOTS)
+
+
+# ---- Codex trust for the data folder ----
+
+
+def test_codex_trust_is_appended_once_and_removed_on_uninstall(lib, tmp_path):
+    config = tmp_path / "config.toml"
+    config.write_text('model = "x"')
+    folder = tmp_path / "data"
+    assert "now trusts" in lib.trust_codex_folder(config, folder)
+    assert lib.trust_codex_folder(config, folder) is None
+    assert config.read_text() == f'model = "x"\n\n[projects."{folder}"]\ntrust_level = "trusted"\n'
+    assert lib.untrust_codex_folder(config, folder) is True
+    assert 'projects' not in config.read_text() and lib.untrust_codex_folder(config, folder) is False
+
+
+def test_codex_trust_respects_an_entry_the_owner_already_has(lib, tmp_path):
+    config = tmp_path / "config.toml"
+    folder = tmp_path / "data"
+    config.write_text(f'[projects."{folder}"]\ntrust_level = "untrusted"\n')
+    assert lib.trust_codex_folder(config, folder) is None
+    assert "untrusted" in config.read_text()
+    config.write_text(f"[projects.'{folder}']\ntrust_level = \"trusted\"\n")
+    assert lib.trust_codex_folder(config, folder) is None
