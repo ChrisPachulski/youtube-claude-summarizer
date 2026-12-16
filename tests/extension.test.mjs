@@ -663,10 +663,10 @@ test('a stored choice this machine cannot use falls back to Web and the detail l
   assert.equal(bg.pickRoute({ browser: true, herdr: false }, 'herdr'), 'browser');
 });
 
-test('the manifest version is 1.8.0', async () => {
+test('the manifest version is 1.9.0', async () => {
   const { readFile } = await import('node:fs/promises');
   const manifest = JSON.parse(await readFile(new URL('../extension/manifest.json', import.meta.url), 'utf8'));
-  assert.equal(manifest.version, '1.8.0');
+  assert.equal(manifest.version, '1.9.0');
 });
 
 // ---- model choice: Claude (default), Gemini, Codex ----
@@ -847,4 +847,48 @@ test('the Rex choice runs the model CLI in the shared Rex session, and needs a r
   assert.equal(bg.availableRoutes({ ...ALL_HOST, rex_running: false }, 'claude').rex, false);
   const labels = (await send({ type: 'detect', provider: 'gemini' })).labels;
   assert.equal(labels.rex, 'Antigravity CLI in a new window of the Rex session "YouTube summaries"');
+});
+
+
+// ---- which model a summary uses ----
+
+test('modelName says a model id the way people say it', async () => {
+  const { modelName } = await import('../extension/routes.js');
+  assert.equal(modelName('claude-opus-5-5'), 'Opus 5.5');
+  assert.equal(modelName('claude-sonnet-5-5[1m]'), 'Sonnet 5.5');
+  assert.equal(modelName('claude-fable-5-2'), 'Fable 5.2');
+  assert.equal(modelName('fable'), 'Fable');
+  assert.equal(modelName('gpt-6.3-astra'), 'GPT-6.3 Astra');
+  assert.equal(modelName('gpt-6-luna'), 'GPT-6 Luna');
+  assert.equal(modelName('gemini-4-neon-high'), 'Gemini 4 Neon High');
+  assert.equal(modelName('Gemini 4 Neon (High)'), 'Gemini 4 Neon (High)');
+  assert.equal(modelName(''), '');
+});
+
+test('modelNote names the configured model on CLI routes and the picker elsewhere', async () => {
+  const { modelNote } = await import('../extension/routes.js');
+  const found = { ok: true, clis: { claude: { name: 'Claude Code' }, codex: { name: 'Codex CLI' }, gemini: { name: 'Antigravity CLI' } }, models: { claude: { id: 'fable', source: 'Claude Code settings' }, codex: { id: 'gpt-6.3-astra', source: 'Codex config' }, gemini: null }, editors: [{ id: 'vscode', name: 'VS Code', kind: 'vscode', claude: true, codex: true }, { id: 't3code', name: 'T3 Code', kind: 't3code', claude: true, codex: true }] };
+  assert.equal(modelNote('claude', 'terminal', found), 'Model: Fable (Claude Code settings)');
+  assert.equal(modelNote('claude', 'herdr', found), 'Model: Fable (Claude Code settings)');
+  assert.equal(modelNote('codex', 'ide:vscode', found), 'Model: GPT-6.3 Astra (Codex config)');
+  assert.equal(modelNote('gemini', 'rex', found), "Model: Antigravity CLI's default");
+  assert.equal(modelNote('claude', 'ide:t3code', found), 'Model: the one picked in T3 Code');
+  assert.equal(modelNote('claude', 'browser', found), 'Model: the one picked on claude.ai');
+  assert.equal(modelNote('codex', 'app', found), 'Model: the one picked in the Codex app');
+  assert.equal(modelNote('claude', 'terminal', { ok: true, claude_path: '/c' }), 'Model: run install.py again to see it here');
+});
+
+test('the Model dropdown names each company, and the popup shows the model under Opens in', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const html = await readFile(new URL('../extension/popup.html', import.meta.url), 'utf8');
+  assert.match(html, />Claude \(Anthropic\)</);
+  assert.match(html, />Gemini \(Google\)</);
+  assert.match(html, />Codex \(OpenAI\)</);
+  chrome._native = () => ({ ...APP_HOST, models: { claude: { id: 'claude-opus-5-5', source: 'Claude Code settings' }, codex: null, gemini: null } });
+  await chrome.storage.local.set({ route: 'terminal' });
+  const popup = await openPopup();
+  assert.equal(popup.select.value, 'terminal');
+  assert.equal(document.getElementById('model').textContent, 'Model: Opus 5.5 (Claude Code settings)');
+  await popup.pick('browser');
+  assert.equal(document.getElementById('model').textContent, 'Model: the one picked on claude.ai');
 });

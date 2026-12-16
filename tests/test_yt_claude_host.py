@@ -998,3 +998,50 @@ def test_summarize_route_rex_needs_a_running_rex_server(host, tmp_path, monkeypa
     monkeypatch.setattr(host, "launch_rex", lambda f, job, prompt, now, cli=None: {"route": "rex"})
     monkeypatch.setattr(host, "launch_herdr", lambda *a: pytest.fail("Herdr must not be used"))
     assert host.summarize({"type": "summarize", "route": "rex", **JOB}, {}, NOW)["route"] == "rex"
+
+
+
+# ---- which model each CLI will run ----
+
+
+def test_models_read_claude_codex_and_gemini_settings(host, tmp_path):
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.json").write_text('{"model": "claude-opus-5-5"}')
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex" / "config.toml").write_text('model = "gpt-6.2-sol"  # main\n\n[profiles.fast]\nmodel = "gpt-6-luna"\n')
+    (tmp_path / ".gemini").mkdir()
+    (tmp_path / ".gemini" / "settings.json").write_text('{"model": {"name": "gemini-4-neon"}}')
+    clis = {"gemini": {"exe": "gemini"}}
+    assert host.configured_models({}, clis, tmp_path) == {
+        "claude": {"id": "claude-opus-5-5", "source": "Claude Code settings"},
+        "codex": {"id": "gpt-6.2-sol", "source": "Codex config"},
+        "gemini": {"id": "gemini-4-neon", "source": "Gemini CLI settings"},
+    }
+
+
+def test_models_env_wins_and_a_profile_model_is_not_the_default(host, tmp_path):
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.json").write_text('{"model": "opus"}')
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex" / "config.toml").write_text('[profiles.fast]\nmodel = "gpt-6-luna"\n')
+    env = {"ANTHROPIC_MODEL": "sonnet", "GEMINI_MODEL": "gemini-4-carbon"}
+    models = host.configured_models(env, {"gemini": {"exe": "gemini"}}, tmp_path)
+    assert models["claude"] == {"id": "sonnet", "source": "ANTHROPIC_MODEL"}
+    assert models["codex"] is None
+    assert models["gemini"] == {"id": "gemini-4-carbon", "source": "Gemini CLI settings"}
+
+
+def test_models_take_antigravitys_last_used_model_from_its_newest_log(host, tmp_path):
+    logs = tmp_path / ".gemini" / "antigravity-cli" / "log"
+    logs.mkdir(parents=True)
+    line = 'I1216 model_config_manager.go:379] Propagating selected model override to backend: label="{}"\n'
+    (logs / "cli-1.log").write_text(line.format("Gemini 4 Carbon (Low)"))
+    newest = logs / "cli-2.log"
+    newest.write_text(line.format("Gemini 4 Neon (Medium)") + line.format("Gemini 4 Neon (High)"))
+    import os
+    os.utime(logs / "cli-1.log", (1, 1))
+    assert host.configured_models({}, {"gemini": {"exe": "agy"}}, tmp_path)["gemini"] == {"id": "Gemini 4 Neon (High)", "source": "last used in Antigravity"}
+
+
+def test_models_are_none_when_nothing_is_set(host, tmp_path):
+    assert host.configured_models({}, {"gemini": {"exe": "agy"}}, tmp_path) == {"claude": None, "codex": None, "gemini": None}

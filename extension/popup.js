@@ -1,5 +1,5 @@
 import { CUSTOM, CUSTOM_PROMPT_MAX, DEFAULT_BULLETS, defaultCustomPrompt, isLength } from './prompt.js';
-import { availableRoutes, DEFAULT_PROVIDER, editorUnavailable, isProvider, OPTION_NAMES, pickRoute, routeKey, routeLabels, routeOrder, UNAVAILABLE } from './routes.js';
+import { availableRoutes, DEFAULT_PROVIDER, editorUnavailable, isProvider, modelNote, OPTION_NAMES, pickRoute, routeKey, routeLabels, routeOrder, UNAVAILABLE } from './routes.js';
 
 const YT_VIDEO_URL = /^https:\/\/(www|m)\.youtube\.com\/(watch\?|shorts\/|live\/)/;
 const SAVE_DELAY_MS = 300;
@@ -7,6 +7,7 @@ const SAVE_DELAY_MS = 300;
 const els = {
   title: document.getElementById('video-title'),
   route: document.getElementById('route'),
+  model: document.getElementById('model'),
   button: document.getElementById('summarize'),
   status: document.getElementById('status'),
   shortcut: document.getElementById('shortcut'),
@@ -56,6 +57,7 @@ function showRoute(value) {
   } else {
     els.route.textContent = routeLabels(provider, detection?.detect)[value] || '';
   }
+  els.model.textContent = modelNote(provider, value, detection?.detect);
 }
 
 // The "Opens in" dropdown for the current model: editors ready for it first, then Web, App, Code,

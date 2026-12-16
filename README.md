@@ -38,8 +38,8 @@ python3 install.py        # Windows: py install.py
 2. **Load the extension.** Open `chrome://extensions` (`brave://extensions` in Brave), turn on **Developer mode**, click **Load unpacked**, pick the `extension` folder, then restart the browser once.
 3. **Summarize.** Open a YouTube video, click the extension icon, pick **5**, **10** or **Custom**, pick the model and where it opens, click **Summarize**.
 
-<p align="center"><img src=".github/assets/popup.png" width="320" alt="The extension popup: 10 bullets selected, Model set to Claude, Opens in set to Code (terminal), a Summarize button and the Alt+Shift+Y shortcut"></p>
-<!-- popup.png: a real render of extension/popup.html, popup.css and popup.js in headless Brave at 2x, with the chrome.* APIs stubbed (helper found; Herdr not running; sample tab title). Choices this machine cannot use show as "unavailable" inside the open dropdown, which a headless render cannot draw. -->
+<p align="center"><img src=".github/assets/popup.png" width="320" alt="The extension popup: 10 bullets selected, Model set to Claude (Anthropic), Opens in set to Code (terminal), the line Model: Opus 5.5 (Claude Code settings), a Summarize button and the Alt+Shift+Y shortcut"></p>
+<!-- popup.png: a real render of extension/popup.html, popup.css and popup.js in Brave at 2x, with the chrome.* APIs stubbed (helper found; Herdr not running; Claude Code set to claude-opus-5-5; sample tab title). Choices this machine cannot use show as "unavailable" inside the open dropdown, which a headless render cannot draw. -->
 
 What comes back, in the shape the default instructions ask for:
 
@@ -57,7 +57,9 @@ The full install (macOS loader script, Linux flag file, the Claude Code trust pr
 
 ## Models
 
-The **Model** dropdown picks who writes the summary. Claude is the default; the choice is remembered, and so is each model's own "Opens in" choice.
+The **Model** dropdown picks who writes the summary: Claude (Anthropic), Gemini (Google) or Codex (OpenAI). Claude is the default; the choice is remembered, and so is each model's own "Opens in" choice.
+
+Under **Opens in**, the popup names the exact model that choice will run. Code, Herdr, Rex and the editor routes use the model set in Claude Code (`model` in `~/.claude/settings.json`, or `ANTHROPIC_MODEL`), in Codex (`model` in `~/.codex/config.toml`), or in the Gemini CLI settings. Antigravity keeps no readable setting, so the popup shows the model its log says it last used. Web, App and T3 Code use whatever is picked on the site or in the app.
 
 | Model | Web | App | Code / CLI, Herdr and Rex | IDE |
 |---|---|---|---|---|

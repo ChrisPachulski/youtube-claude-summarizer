@@ -35,9 +35,9 @@
   <section class="row">
     <label class="label" for="provider-select">Model</label>
     <select id="provider-select" class="select">
-      <option value="claude" selected>Claude</option>
-      <option value="gemini">Gemini (Antigravity)</option>
-      <option value="codex">Codex (ChatGPT)</option>
+      <option value="claude" selected>Claude (Anthropic)</option>
+      <option value="gemini">Gemini (Google)</option>
+      <option value="codex">Codex (OpenAI)</option>
     </select>
   </section>
 
@@ -52,6 +52,7 @@
     </select>
   </section>
   <p id="route" class="route-detail">detecting...</p>
+  <p id="model" class="route-detail"></p>
 
   <button id="summarize" class="primary" type="button" disabled>Summarize</button>
   <p id="status" class="status" role="status" aria-live="polite"></p>

@@ -53,7 +53,7 @@ from pathlib import Path
 ###############################################################################
 
 HOST_NAME = "com.ytclaude.summarizer"
-HOST_VERSION = "1.5.0"
+HOST_VERSION = "1.6.0"
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 DATA_DIR = Path(os.environ.get("YT_SUMMARY_HOME") or os.environ.get("YT_CLAUDE_HOME") or Path.home() / ".yt-summary")  # install.py moves ~/.yt-claude-summary here
@@ -302,6 +302,73 @@ def all_editors(env: dict, paths: dict[str, str | None] | None = None, home: Pat
     return editors
 
 
+# Antigravity keeps the chosen model in no readable setting; its log names the one it last sent.
+AGY_MODEL_LINE = re.compile(r'selected model override to backend: label="([^"]+)"')
+TOML_MODEL_LINE = re.compile(r'^\s*model\s*=\s*"([^"]+)"\s*(?:#.*)?$')
+
+
+def read_json_file(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def toml_top_model(path: Path) -> str | None:
+    """The top-level `model = "..."` of a TOML file, ignoring every [table]."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        if line.lstrip().startswith("["):
+            return None
+        match = TOML_MODEL_LINE.match(line)
+        if match:
+            return match.group(1)
+    return None
+
+
+def agy_last_model(home: Path) -> str | None:
+    def modified(path: Path) -> float:
+        try:
+            return path.stat().st_mtime
+        except OSError:
+            return 0.0
+    logs = sorted((home / ".gemini" / "antigravity-cli" / "log").glob("*.log"), key=modified, reverse=True)
+    for log in logs[:3]:
+        try:
+            found = AGY_MODEL_LINE.findall(log.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        if found:
+            return found[-1]
+    return None
+
+
+def configured_models(env: dict, clis: dict, home: Path | None = None) -> dict[str, dict | None]:
+    """The model each provider's CLI will run, as {"id", "source"}; None when it sets none and uses its own default."""
+    home = home or Path.home()
+    claude_dir = Path(env.get("CLAUDE_CONFIG_DIR") or home / ".claude")
+    codex_dir = Path(env.get("CODEX_HOME") or home / ".codex")
+    claude = env.get("ANTHROPIC_MODEL")
+    claude_model = {"id": claude, "source": "ANTHROPIC_MODEL"} if claude else None
+    setting = read_json_file(claude_dir / "settings.json").get("model")
+    if not claude_model and isinstance(setting, str) and setting:
+        claude_model = {"id": setting, "source": "Claude Code settings"}
+    codex = toml_top_model(codex_dir / "config.toml")
+    gemini_model = None
+    if ((clis or {}).get("gemini") or {}).get("exe") == "agy":
+        last = agy_last_model(home)
+        gemini_model = {"id": last, "source": "last used in Antigravity"} if last else None
+    else:
+        chosen = env.get("GEMINI_MODEL") or (read_json_file(home / ".gemini" / "settings.json").get("model") or {})
+        chosen = chosen.get("name") if isinstance(chosen, dict) else chosen
+        gemini_model = {"id": chosen, "source": "Gemini CLI settings"} if isinstance(chosen, str) and chosen else None
+    return {"claude": claude_model, "codex": {"id": codex, "source": "Codex config"} if codex else None, "gemini": gemini_model}
+
+
 def detect(config: dict) -> dict:
     search_path = augmented_path(os.environ.get("PATH", ""), extra_bin_dirs())
     env = tool_environment(search_path)
@@ -313,7 +380,7 @@ def detect(config: dict) -> dict:
     clis = provider_clis(paths)
     editors = all_editors(env, paths)
     claude_editors = [{"name": e["name"], "scheme": e["scheme"]} for e in editors if e["kind"] == "vscode" and e["claude"]]
-    return {"ok": True, "host_version": HOST_VERSION, "platform": sys.platform, "claude_path": paths["claude"], "herdr_path": herdr, "herdr_running": running, "rex_path": rex, "rex_running": bool(rex) and rex_server_running(rex, env), "clis": clis, "claude_app": claude_app_installed(env), "codex_app": codex_app_installed(env), "editors": editors, "ide_editors": claude_editors, "data_dir": str(DATA_DIR), "env": env}
+    return {"ok": True, "host_version": HOST_VERSION, "platform": sys.platform, "claude_path": paths["claude"], "herdr_path": herdr, "herdr_running": running, "rex_path": rex, "rex_running": bool(rex) and rex_server_running(rex, env), "clis": clis, "claude_app": claude_app_installed(env), "codex_app": codex_app_installed(env), "editors": editors, "ide_editors": claude_editors, "models": configured_models(env, clis), "data_dir": str(DATA_DIR), "env": env}
 
 
 def claude_cli(found: dict) -> dict:
