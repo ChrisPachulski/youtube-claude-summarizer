@@ -117,7 +117,7 @@ def unregister(extra: list[str]) -> list[str]:
 
 def report(tools: dict, registered: list[str]) -> None:
     print(f"Host installed in {HOST_DIR}")
-    print(f"  claude: {tools['claude_path'] or 'NOT FOUND (summaries will open on claude.ai)'}")
+    print(f"  claude: {tools['claude_path'] or 'NOT FOUND (Code and Herdr are unavailable; Web, App and IDE still work)'}")
     print(f"  herdr:  {tools['herdr_path'] or 'not found (Claude Code opens in a new terminal window)'}")
     print("Registered for:")
     print("\n".join(f"  {r}" for r in registered) or "  WARNING: no Chromium browser folders found; pass --browser-dir")

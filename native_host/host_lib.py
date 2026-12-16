@@ -22,7 +22,7 @@ Requests:
         -> opens a new chat in the Claude desktop app through its claude://
            link, message box filled with prefill, with the OS's own URL opener.
 
-Standard library only, so it runs on any Python 3.10+ on Windows, macOS and Linux.
+Standard library only, so it runs on any Python 3.9+ on Windows, macOS and Linux.
 """
 
 from __future__ import annotations
