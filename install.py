@@ -6,8 +6,9 @@ Run once per machine, from a terminal where `claude` (and `herdr`, if used) work
     py install.py                   # Windows
     python3 install.py --uninstall  # remove it again
 
-It copies the host into ~/.yt-claude-summary/host, records where claude and
-herdr live, and registers the host with every Chromium browser it finds
+It copies the host into ~/.yt-summary/host (moving a ~/.yt-claude-summary
+folder from an older install there first), records where claude, codex, agy,
+gemini and herdr live, and registers the host with every Chromium browser it finds
 (Chrome, Brave, Edge, Chromium, Vivaldi): manifest files on macOS and Linux,
 HKCU registry keys on Windows. Python standard library only.
 """
@@ -24,6 +25,9 @@ PARSER = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.R
 PARSER.add_argument("--uninstall", action="store_true", help="remove the host and its browser registrations")
 PARSER.add_argument("--browser-dir", action="append", default=[], help="extra browser user-data folder to register in (macOS/Linux); remembered for later installs and --uninstall")
 ARGS = PARSER.parse_args()
+MIGRATED = lib.migrate_data_dir(lib.LEGACY_DATA_DIR, lib.DATA_DIR) if lib.DATA_DIR == lib.DEFAULT_DATA_DIR else None
+if MIGRATED:
+    print(MIGRATED)
 EXTRA_DIRS = lib.merge_dirs(lib.remembered_dirs(lib.BROWSER_DIRS_FILE), ARGS.browser_dir)
 
 if ARGS.uninstall:

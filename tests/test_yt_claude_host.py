@@ -31,7 +31,7 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "DATA_DIR", tmp_path)
     monkeypatch.setattr(module, "TRANSCRIPT_DIR", tmp_path / "transcripts")
     monkeypatch.setattr(module, "LAUNCHER_DIR", tmp_path / "launchers")
-    monkeypatch.setattr(module, "SWEEP_STAMP", tmp_path / "last_sweep")        # never touch the real ~/.yt-claude-summary
+    monkeypatch.setattr(module, "SWEEP_STAMP", tmp_path / "last_sweep")        # never touch the real ~/.yt-summary
     monkeypatch.setattr(module, "WORKSPACE_REGISTRY", tmp_path / "workspaces.json")
     return module
 
@@ -114,7 +114,7 @@ def test_posix_launcher_quotes_paths_with_spaces(host):
 
 
 def test_windows_launcher_uses_call_and_crlf(host):
-    script = host.windows_launcher(r"C:\Users\x\.local\bin\claude.exe", Path(r"C:\Users\x\.yt-claude-summary"), "Summarize it")
+    script = host.windows_launcher(r"C:\Users\x\.local\bin\claude.exe", Path(r"C:\Users\x\.yt-summary"), "Summarize it")
     assert script.split("\r\n")[3] == r'call "C:\Users\x\.local\bin\claude.exe" "Summarize it"'
     assert "\n" not in script.replace("\r\n", "")
 
@@ -264,7 +264,7 @@ def test_summarize_without_claude_tells_extension_to_use_browser(host, tmp_path,
 def test_summarize_route_terminal_skips_a_running_herdr(host, tmp_path, monkeypatch):
     monkeypatch.setattr(host, "detect", lambda _c: found(tmp_path, herdr_running=True))
     monkeypatch.setattr(host, "launch_herdr", lambda *a: pytest.fail("Herdr must not be used"))
-    monkeypatch.setattr(host, "launch_terminal", lambda f, prompt, now: {"route": "terminal", "terminal": "Terminal"})
+    monkeypatch.setattr(host, "launch_terminal", lambda f, prompt, now, cli=None: {"route": "terminal", "terminal": "Terminal"})
     assert host.summarize({"type": "summarize", "route": "terminal", **JOB}, {}, NOW)["route"] == "terminal"
 
 
@@ -292,7 +292,7 @@ def test_custom_prompt_job_is_valid_and_gets_a_safe_cli_prompt(host):
 def test_summarize_uses_terminal_when_herdr_is_not_running(host, tmp_path, monkeypatch):
     monkeypatch.setattr(host, "detect", lambda _c: found(tmp_path, herdr_running=False))
     seen = {}
-    monkeypatch.setattr(host, "launch_terminal", lambda f, prompt, now: seen.update(prompt=prompt) or {"route": "terminal", "terminal": "Terminal"})
+    monkeypatch.setattr(host, "launch_terminal", lambda f, prompt, now, cli=None: seen.update(prompt=prompt) or {"route": "terminal", "terminal": "Terminal"})
     reply = host.summarize({"type": "summarize", **JOB}, {}, NOW)
     assert reply["ok"] and reply["route"] == "terminal"
     assert "transcripts/2026-11-23_132140_zjkBMFhNj_g.md" in seen["prompt"]
@@ -313,7 +313,7 @@ def test_find_executable_uses_config_hint_first(host, tmp_path):
 
 def test_real_host_process_answers_ping_over_stdio(tmp_path):
     """Runs the entry script, which imports host_lib from its own folder."""
-    env = {"YT_CLAUDE_HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "SYSTEMROOT": "C:\\Windows"}
+    env = {"YT_SUMMARY_HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "SYSTEMROOT": "C:\\Windows"}
     out = subprocess.run([sys.executable, str(ENTRY_PATH), "chrome-extension://iieedpeopdmggmgeobnfgdifnednfhaa/"], input=frame({"type": "ping"}), capture_output=True, env=env, timeout=30, check=False)
     assert unframe(out.stdout) == [{"ok": True, "host_version": load_host().HOST_VERSION}]
 
@@ -741,3 +741,101 @@ def test_handle_open_ide_routes_to_open_ide(host, tmp_path, monkeypatch):
     assert reply["ok"] and reply["route"] == "ide" and seen[0].startswith("cursor://anthropic.claude-code/open?prompt=")
     bad = host.safe_handle({"type": "open-ide", **JOB, "video_id": "bad"}, {})
     assert bad["ok"] is False
+
+
+###############################################################################
+# Model choice: Claude, Gemini (Antigravity or Gemini CLI), Codex
+###############################################################################
+
+AGY = {"path": "/bin/agy", "exe": "agy", "name": "Antigravity CLI", "args": ["-i"]}
+CODEX = {"path": "/bin/codex", "exe": "codex", "name": "Codex CLI", "args": []}
+
+
+def test_provider_clis_prefers_antigravity_over_gemini_and_marks_missing(host):
+    clis = host.provider_clis({"claude": "/bin/claude", "agy": "/bin/agy", "gemini": "/bin/gemini", "codex": None})
+    assert clis["claude"] == {"path": "/bin/claude", "exe": "claude", "name": "Claude Code", "args": []}
+    assert clis["gemini"] == AGY
+    assert clis["codex"] is None
+    assert host.provider_clis({"gemini": "/bin/gemini"})["gemini"]["exe"] == "gemini"
+
+
+def test_find_executables_asks_the_login_shell_once(host, monkeypatch):
+    asked = []
+    monkeypatch.setattr(host, "login_shell_path", lambda: asked.append(1) or "/shell/bin")
+    monkeypatch.setattr(host.shutil, "which", lambda name, path=None: f"/shell/bin/{name}" if path == "/shell/bin" and name != "gemini" else None)
+    found = host.find_executables({"claude": None, "agy": None, "gemini": None}, "/usr/bin")
+    assert found == {"claude": "/shell/bin/claude", "agy": "/shell/bin/agy", "gemini": None}
+    assert asked == [1]
+
+
+def test_summarize_with_gemini_runs_agy_with_its_interactive_flag(host, tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "detect", lambda _c: {**found(tmp_path, herdr_running=False), "clis": {"claude": None, "gemini": AGY, "codex": None}})
+    seen = {}
+    monkeypatch.setattr(host, "launch_terminal", lambda f, prompt, now, cli=None: seen.update(cli=cli) or {"route": "terminal", "terminal": "Terminal"})
+    reply = host.summarize({"type": "summarize", "provider": "gemini", **JOB}, {}, NOW)
+    assert reply["ok"] and seen["cli"] == AGY
+
+
+def test_summarize_without_the_provider_cli_names_what_is_missing(host, tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "detect", lambda _c: {**found(tmp_path), "clis": {"claude": None, "gemini": None, "codex": None}})
+    reply = host.summarize({"type": "summarize", "provider": "codex", **JOB}, {}, NOW)
+    assert reply["ok"] is False and reply["reason"] == "no-codex" and "Codex CLI" in reply["message"]
+
+
+def test_summarize_rejects_an_unknown_provider(host, tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "detect", lambda _c: found(tmp_path))
+    with pytest.raises(ValueError, match="provider must be"):
+        host.summarize({"type": "summarize", "provider": "grok", **JOB}, {}, NOW)
+
+
+def test_launch_herdr_starts_the_provider_agent_kind_with_its_arguments(host, tmp_path, monkeypatch):
+    run_herdr, calls = herdr_stub({"result": {"type": "agent_started"}}, "agy")
+    monkeypatch.setattr(host, "run_herdr", run_herdr)
+    result = host.launch_herdr(found(tmp_path), JOB, "Summarize it", NOW, AGY)
+    start = next(c for c in calls if c[:2] == ["agent", "start"])
+    assert start[start.index("--kind") + 1] == "agy" and start[-3:] == ["--", "-i", "Summarize it"]
+    assert result["cli"] == "Antigravity CLI" and "Antigravity CLI is summarizing" in result["message"]
+
+
+def test_launch_herdr_waits_for_the_provider_agent_after_a_timeout(host, tmp_path, monkeypatch):
+    run_herdr, calls = herdr_stub({"error": {"code": "timeout"}}, "codex")
+    monkeypatch.setattr(host, "run_herdr", run_herdr)
+    assert host.launch_herdr(found(tmp_path), JOB, "Summarize it", NOW, CODEX)["route"] == "herdr"
+    assert not any(c[:2] == ["tab", "close"] for c in calls)
+
+
+def test_launchers_put_provider_arguments_before_the_prompt(host):
+    posix = host.posix_launcher("/bin/agy", Path("/h/.yt"), "Summarize it", ["-i"])
+    assert "/bin/agy -i 'Summarize it'" in posix
+    windows = host.windows_launcher(r"C:\a\agy.exe", Path(r"C:\h"), "Summarize it", ["-i"])
+    assert windows.split("\r\n")[3] == r'call "C:\a\agy.exe" "-i" "Summarize it"'
+
+
+def test_mac_terminal_route_runs_codex_and_names_it(host, tmp_path, monkeypatch, popen_log):
+    monkeypatch.setattr(host, "IS_WINDOWS", False)
+    monkeypatch.setattr(host, "IS_MAC", True)
+    result = host.launch_terminal(found(tmp_path), "Summarize it", NOW, CODEX)
+    assert result["message"] == "Codex CLI opened in a new Terminal window."
+    assert "/bin/codex 'Summarize it'" in Path(popen_log[0]["argv"][3]).read_text()
+
+
+def test_codex_app_link_fills_the_prompt_and_the_workspace(host):
+    url = host.codex_app_link("Summarize /h/t a.md & go", Path("/h/.yt"))
+    assert url == "codex://new?prompt=Summarize%20%2Fh%2Ft%20a.md%20%26%20go&path=%2Fh%2F.yt"
+
+
+def test_open_codex_app_writes_the_transcript_and_opens_the_link(host, tmp_path, monkeypatch, popen_log):
+    monkeypatch.setattr(host, "IS_WINDOWS", False)
+    monkeypatch.setattr(host, "IS_MAC", True)
+    monkeypatch.setattr(host, "codex_app_installed", lambda env: True)
+    reply = host.open_codex_app({"provider": "codex", **JOB}, NOW, {"PATH": "/usr/bin"})
+    assert reply["ok"] and reply["route"] == "app"
+    argv = popen_log[0]["argv"]
+    assert argv[0] == "open" and argv[1].startswith("codex://new?prompt=Summarize%20the%20YouTube%20video%20in%20")
+    assert Path(reply["transcript_path"]).read_text(encoding="utf-8") == DOC
+
+
+def test_open_codex_app_refuses_when_the_app_is_missing(host, monkeypatch, popen_log):
+    monkeypatch.setattr(host, "codex_app_installed", lambda env: False)
+    reply = host.open_codex_app({"provider": "codex", **JOB}, NOW, {"PATH": "/usr/bin"})
+    assert reply == {**reply, "ok": False, "reason": "no-app"} and popen_log == []

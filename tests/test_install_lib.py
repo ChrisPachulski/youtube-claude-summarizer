@@ -85,6 +85,18 @@ def test_remembered_dirs_tolerates_missing_or_bad_record(lib, tmp_path):
     assert lib.remembered_dirs(tmp_path / "dict.json") == []
 
 
+def test_migrate_data_dir_moves_the_old_folder_once(lib, tmp_path):
+    old, new = tmp_path / ".yt-claude-summary", tmp_path / ".yt-summary"
+    (old / "transcripts").mkdir(parents=True)
+    (old / "transcripts" / "a.md").write_text("x")
+    assert lib.migrate_data_dir(old, new) == f"Moved {old} to {new}."
+    assert (new / "transcripts" / "a.md").read_text() == "x" and not old.exists()
+    assert lib.migrate_data_dir(old, new) is None
+    old.mkdir()
+    assert lib.migrate_data_dir(old, new).startswith("Left ")
+    assert old.exists()
+
+
 def test_install_host_files_writes_host_config_wrapper_and_manifest(lib):
     manifest_path = lib.install_host_files({"claude_path": "/c", "herdr_path": None, "python": sys.executable})
     host_dir = lib.HOST_DIR

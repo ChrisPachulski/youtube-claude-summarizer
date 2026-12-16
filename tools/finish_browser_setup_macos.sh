@@ -12,7 +12,7 @@
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 LABEL="com.ytclaude.browser-setup"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-STATE="$HOME/.yt-claude-summary"
+STATE="$HOME/.yt-summary"
 ID="iieedpeopdmggmgeobnfgdifnednfhaa"
 SUPPORT="$HOME/Library/Application Support"
 mkdir -p "$STATE"

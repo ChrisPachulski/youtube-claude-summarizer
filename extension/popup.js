@@ -1,13 +1,8 @@
 import { CUSTOM, CUSTOM_PROMPT_MAX, DEFAULT_BULLETS, defaultCustomPrompt, isLength } from './prompt.js';
+import { availableRoutes, DEFAULT_PROVIDER, isProvider, OPTION_NAMES, pickRoute, routeKey, routeLabels, UNAVAILABLE } from './routes.js';
 
 const YT_VIDEO_URL = /^https:\/\/(www|m)\.youtube\.com\/(watch\?|shorts\/|live\/)/;
 const SAVE_DELAY_MS = 300;
-const ROUTE_UNAVAILABLE = {
-  app: 'Claude desktop app not found by the helper.',
-  terminal: 'Claude Code not found by the helper.',
-  herdr: 'Needs Claude Code and a running Herdr server.',
-  ide: 'Needs VS Code, Cursor, Windsurf, VS Code Insiders or VSCodium with Anthropic\'s Claude Code extension.',
-};
 
 const els = {
   title: document.getElementById('video-title'),
@@ -21,11 +16,13 @@ const els = {
   customCount: document.getElementById('custom-count'),
   lengthButtons: [...document.querySelectorAll('[data-bullets]')],
   routeSelect: document.getElementById('route-select'),
+  providerSelect: document.getElementById('provider-select'),
 };
 
 let currentTab = null;
 let length = DEFAULT_BULLETS;
 let route = 'browser';
+let provider = DEFAULT_PROVIDER;
 let detection = null;
 let saveTimer = null;
 
@@ -40,21 +37,37 @@ const routeOptions = () => [...els.routeSelect.options];
 
 function unavailableReason(value) {
   if (detection?.host && detection.helperOutdated) return 'Helper is out of date: run install.py again.';
-  if (detection?.host) return ROUTE_UNAVAILABLE[value] || 'Not available on this machine.';
+  if (detection?.host) return UNAVAILABLE[provider][value] || 'Not available on this machine.';
   return `Native helper not reachable: ${detection?.error || 'not installed'}. Run install.py.`;
 }
 
+const available = () => availableRoutes(detection?.detect, provider);
+const preference = () => detection?.preferences?.[provider] || null;
+
 function showRoute(value) {
   els.routeSelect.value = value;
-  const stored = detection?.preference;
-  const staleName = routeOptions().find((o) => o.value === stored)?.dataset.name;
-  if (stored && staleName && !detection?.available?.[stored]) {
+  const stored = preference();
+  const staleName = OPTION_NAMES[provider][stored];
+  if (stored && staleName && !available()[stored]) {
     els.route.textContent = `${staleName} is unavailable: ${unavailableReason(stored)} Using Web.`;
   } else if (detection?.helperOutdated) {
     els.route.textContent = 'Helper is out of date: run install.py again.';
   } else {
-    els.route.textContent = detection?.labels?.[value] || '';
+    els.route.textContent = routeLabels(provider, detection?.detect)[value] || '';
   }
+}
+
+// Names, enabled state and the remembered choice of the "Opens in" dropdown, for the current model.
+function showRoutes() {
+  const usable = available();
+  routeOptions().forEach((o) => {
+    const name = OPTION_NAMES[provider][o.value];
+    o.disabled = !usable[o.value];
+    o.textContent = usable[o.value] ? name : `${name} — unavailable`;
+    o.title = usable[o.value] ? '' : unavailableReason(o.value);
+  });
+  route = pickRoute(usable, preference());
+  showRoute(route);
 }
 
 function setStatus(state, text) {
@@ -91,16 +104,9 @@ async function loadTab() {
 
 async function loadRoute() {
   detection = await chrome.runtime.sendMessage({ type: 'detect' });
-  const available = detection?.available || { browser: true };
-  routeOptions().forEach((o) => {
-    const usable = Boolean(available[o.value]);
-    o.dataset.name ||= o.textContent;
-    o.disabled = !usable;
-    o.textContent = usable ? o.dataset.name : `${o.dataset.name} — unavailable`;
-    o.title = usable ? '' : unavailableReason(o.value);
-  });
-  route = available[detection?.chosen] ? detection.chosen : 'browser';
-  showRoute(route);
+  provider = isProvider(detection?.provider) ? detection.provider : DEFAULT_PROVIDER;
+  els.providerSelect.value = provider;
+  showRoutes();
 }
 
 async function loadShortcut() {
@@ -119,9 +125,16 @@ els.lengthButtons.forEach((b) => b.addEventListener('click', async () => {
 els.routeSelect.addEventListener('change', async () => {
   if (els.routeSelect.selectedOptions[0]?.disabled) { showRoute(route); return; }
   route = els.routeSelect.value;
-  if (detection) detection.preference = route;
+  if (detection) detection.preferences = { ...detection.preferences, [provider]: route };
   showRoute(route);
-  await chrome.storage.local.set({ route });
+  await chrome.storage.local.set({ [routeKey(provider)]: route });
+});
+
+els.providerSelect.addEventListener('change', async () => {
+  if (!isProvider(els.providerSelect.value)) return;
+  provider = els.providerSelect.value;
+  showRoutes();
+  await chrome.storage.local.set({ provider });
 });
 
 els.customPrompt.addEventListener('input', () => {
@@ -140,7 +153,7 @@ els.button.addEventListener('click', async () => {
   els.button.disabled = true;
   setStatus('', 'Starting...');
   if (saveTimer) await saveCustomPrompt();
-  const result = await chrome.runtime.sendMessage({ type: 'summarize', tabId: currentTab.id, bullets: length, customPrompt: els.customPrompt.value, route });
+  const result = await chrome.runtime.sendMessage({ type: 'summarize', tabId: currentTab.id, bullets: length, customPrompt: els.customPrompt.value, provider, route });
   if (!result?.ok) setStatus('error', result?.message || 'Failed.');
   els.button.disabled = false;
 });

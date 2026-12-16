@@ -39,7 +39,7 @@ python3 install.py        # macOS / Linux
 py install.py             # Windows
 ```
 
-Run it from a terminal where `claude` (and `herdr`, if used) already work: `install.py` records where they are. It copies the helper into `~/.yt-claude-summary/host` (`%USERPROFILE%\.yt-claude-summary\host` on Windows) and registers it with every supported browser it finds:
+Run it from a terminal where `claude` (and `herdr`, if used) already work: `install.py` records where they are. It copies the helper into `~/.yt-summary/host` (`%USERPROFILE%\.yt-summary\host` on Windows) and registers it with every supported browser it finds:
 
 - **macOS**: a manifest file in each browser's `NativeMessagingHosts` folder under `~/Library/Application Support` (Chrome, Chrome Beta, Chrome Canary, Chromium, Brave, Brave Beta, Edge, Vivaldi, Arc).
 - **Linux**: the same, under `~/.config` (or `$XDG_CONFIG_HOME`) (Chrome, Chrome Beta, Chrome unstable, Chromium, Brave, Brave Beta, Edge, Vivaldi).
@@ -62,7 +62,7 @@ An extension from outside the browser's store normally goes in through the brows
 
 Ways you can do this step instead of the person:
 
-- **macOS, Chrome or Brave**: `tools/load_into_browsers_macos.command` drives the extensions page for every installed Chrome and Brave. It needs Terminal to have Accessibility permission (System Settings → Privacy & Security → Accessibility). Only the person can switch that on, and the screen must be unlocked. Open it with `open -a Terminal tools/load_into_browsers_macos.command`, and read `~/.yt-claude-summary/load_browsers.log` for the result. `tools/finish_browser_setup_macos.sh --install` adds a background job that checks every 2 minutes, runs the loader at most every 10 minutes (once a day while Terminal lacks Accessibility, never while the screen is locked), and removes itself when Chrome and Brave in /Applications have the extension in their last-used profile, or after 14 days.
+- **macOS, Chrome or Brave**: `tools/load_into_browsers_macos.command` drives the extensions page for every installed Chrome and Brave. It needs Terminal to have Accessibility permission (System Settings → Privacy & Security → Accessibility). Only the person can switch that on, and the screen must be unlocked. Open it with `open -a Terminal tools/load_into_browsers_macos.command`, and read `~/.yt-summary/load_browsers.log` for the result. `tools/finish_browser_setup_macos.sh --install` adds a background job that checks every 2 minutes, runs the loader at most every 10 minutes (once a day while Terminal lacks Accessibility, never while the screen is locked), and removes itself when Chrome and Brave in /Applications have the extension in their last-used profile, or after 14 days.
 - **Linux, Chromium**: add the `extension` folder's full path to the `--load-extension=` flag in `~/.config/chromium-flags.conf` (Arch-based distributions read that file at every start), then restart Chromium.
 - **Windows**: no automated path; the person clicks **Load unpacked**.
 
@@ -70,7 +70,7 @@ The extension's ID is always `iieedpeopdmggmgeobnfgdifnednfhaa` (pinned by the `
 
 ## 6. Verify (you)
 
-1. **Helper**: `~/.yt-claude-summary/host/yt_claude_host.sh --self-test` (Windows: `%USERPROFILE%\.yt-claude-summary\host\yt_claude_host.bat --self-test`). It prints JSON. Check `host_version`, `claude_path` (for Code or Herdr), `herdr_running` (for Herdr), `claude_app` (for App) and `ide_editors` (for IDE: it should list the editor).
+1. **Helper**: `~/.yt-summary/host/yt_claude_host.sh --self-test` (Windows: `%USERPROFILE%\.yt-summary\host\yt_claude_host.bat --self-test`). It prints JSON. Check `host_version`, `claude_path` (for Code or Herdr), `herdr_running` (for Herdr), `claude_app` (for App) and `ide_editors` (for IDE: it should list the editor).
 2. **Extension is in the browser and on**: read the browser profile's `Secure Preferences` file (JSON). The extension should appear under `extensions.settings.iieedpeopdmggmgeobnfgdifnednfhaa` with no `disable_reasons`. Each browser keeps its profiles here (the profile is usually `Default`; `Local State` → `profile.last_used` names the current one):
 
 | Browser | macOS (`~/Library/Application Support/…`) | Linux (`~/.config/…`) | Windows (`%LOCALAPPDATA%\…`) |
@@ -87,8 +87,8 @@ The extension's ID is always `iieedpeopdmggmgeobnfgdifnednfhaa` (pinned by the `
 ## 7. Updating later (you)
 
 - `git pull` in the repo. On macOS and Windows the extension notices the changed code within about 5 minutes and reloads itself once no summary is pending. On Linux with `--load-extension`, restart Chromium.
-- If the popup says **Helper is out of date**, run `install.py` again: a pull does not update the copy in `~/.yt-claude-summary/host`.
+- If the popup says **Helper is out of date**, run `install.py` again: a pull does not update the copy in `~/.yt-summary/host`.
 
 ## 8. Removing it (you, then the person)
 
-`python3 install.py --uninstall` (Windows: `py install.py --uninstall`). It also clears the `--browser-dir` folders that earlier installs recorded; a folder given to an older `install.py`, from before it kept that record, has to be passed again. Then the person removes the extension on the extensions page. Transcripts stay in `~/.yt-claude-summary/transcripts` until that folder is deleted; while the helper is installed and in use, it deletes any older than 14 days.
+`python3 install.py --uninstall` (Windows: `py install.py --uninstall`). It also clears the `--browser-dir` folders that earlier installs recorded; a folder given to an older `install.py`, from before it kept that record, has to be passed again. Then the person removes the extension on the extensions page. Transcripts stay in `~/.yt-summary/transcripts` until that folder is deleted; while the helper is installed and in use, it deletes any older than 14 days.

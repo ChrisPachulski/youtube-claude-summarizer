@@ -4,12 +4,13 @@ The browser starts the host, sends one JSON message per request over stdin
 (4-byte native-endian length prefix, UTF-8 JSON body) and reads the reply from
 stdout in the same framing.
 
-Requests:
+Requests (provider is "claude" when absent, or "gemini" or "codex"):
     {"type": "detect"}
-        -> which of Claude Code and Herdr this machine has.
-    {"type": "summarize", "video_id", "title", "bullets", "document", "route"?}
-        -> writes the transcript document to disk and opens a Claude Code
-           session on it. route "herdr": a new tab in the one Herdr workspace
+        -> which coding CLIs (Claude Code, Antigravity or Gemini CLI, Codex),
+           desktop apps, editors and Herdr this machine has.
+    {"type": "summarize", "video_id", "title", "bullets", "document", "route"?, "provider"?}
+        -> writes the transcript document to disk and opens a session of the
+           provider's CLI on it. route "herdr": a new tab in the one Herdr workspace
            all summaries share; route "terminal": a new terminal window; no
            route: Herdr when a Herdr server is running, else a terminal.
            bullets is 5, 10 or "custom" (the document carries the user's prompt).
@@ -21,6 +22,9 @@ Requests:
     {"type": "open-app", "prefill"}
         -> opens a new chat in the Claude desktop app through its claude://
            link, message box filled with prefill, with the OS's own URL opener.
+    {"type": "open-app", "provider": "codex", "video_id", "title", "bullets", "document"}
+        -> writes the transcript document, then opens a new Codex desktop app
+           thread through codex://new with the prompt filled in, not sent.
 
 Standard library only, so it runs on any Python 3.9+ on Windows, macOS and Linux.
 """
@@ -47,10 +51,10 @@ from pathlib import Path
 ###############################################################################
 
 HOST_NAME = "com.ytclaude.summarizer"
-HOST_VERSION = "1.2.0"
+HOST_VERSION = "1.3.0"
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
-DATA_DIR = Path(os.environ.get("YT_CLAUDE_HOME") or Path.home() / ".yt-claude-summary")
+DATA_DIR = Path(os.environ.get("YT_SUMMARY_HOME") or os.environ.get("YT_CLAUDE_HOME") or Path.home() / ".yt-summary")  # install.py moves ~/.yt-claude-summary here
 TRANSCRIPT_DIR = DATA_DIR / "transcripts"
 LAUNCHER_DIR = DATA_DIR / "launchers"
 CONFIG_PATH = Path(__file__).resolve().with_name("config.json")  # written by install.py
@@ -88,6 +92,22 @@ IDE_EDITORS = (
     ("VSCodium", "vscodium", ".vscode-oss"),
 )
 IDE_OPEN_URL = "{scheme}://anthropic.claude-code/open"
+PROVIDERS = ("claude", "gemini", "codex")
+DEFAULT_PROVIDER = "claude"
+# (provider, executable and Herdr agent kind, name, arguments before the prompt), in preference order.
+CLI_TOOLS = (
+    ("claude", "claude", "Claude Code", ()),
+    ("gemini", "agy", "Antigravity CLI", ("-i",)),
+    ("gemini", "gemini", "Gemini CLI", ("-i",)),
+    ("codex", "codex", "Codex CLI", ()),
+)
+MISSING_CLI = {
+    "claude": "Claude Code is not installed on this machine.",
+    "gemini": "Neither the Antigravity CLI (agy) nor the Gemini CLI is installed on this machine.",
+    "codex": "The Codex CLI is not installed on this machine.",
+}
+CODEX_APP_URL = "codex://new"
+CODEX_APP_BUNDLE_ID = "com.openai.codex"                         # the ChatGPT desktop app, which runs Codex
 LOGGER = logging.getLogger("yt_claude_host")
 
 ###############################################################################
@@ -136,7 +156,7 @@ def extra_bin_dirs(home: Path | None = None) -> list[Path]:
     if IS_WINDOWS:
         appdata = Path(os.environ.get("APPDATA", home / "AppData" / "Roaming"))
         localappdata = Path(os.environ.get("LOCALAPPDATA", home / "AppData" / "Local"))
-        return [*common, appdata / "npm", localappdata / "Programs" / "claude", localappdata / "Microsoft" / "WindowsApps"]
+        return [*common, appdata / "npm", localappdata / "Programs" / "claude", localappdata / "agy" / "bin", localappdata / "Microsoft" / "WindowsApps"]
     return [*common, Path("/opt/homebrew/bin"), Path("/usr/local/bin"), Path("/usr/bin"), Path("/snap/bin"), Path("/home/linuxbrew/.linuxbrew/bin")]
 
 
@@ -166,6 +186,21 @@ def find_executable(name: str, hint: str | None, search_path: str) -> str | None
         return found
     shell_path = login_shell_path()
     return shutil.which(name, path=shell_path) if shell_path else None
+
+
+def find_executables(hints: dict[str, str | None], search_path: str) -> dict[str, str | None]:
+    """Like find_executable for several names, asking the login shell for its PATH at most once."""
+    found = {name: hint if hint and Path(hint).is_file() else shutil.which(name, path=search_path) for name, hint in hints.items()}
+    if all(found.values()):
+        return found
+    shell_path = login_shell_path()
+    return {name: path or (shutil.which(name, path=shell_path) if shell_path else None) for name, path in found.items()}
+
+
+def provider_clis(paths: dict[str, str | None]) -> dict[str, dict | None]:
+    """For each provider, the first CLI found: path, executable, name and the arguments before the prompt."""
+    tools = [(p, exe, name, args) for p, exe, name, args in CLI_TOOLS if paths.get(exe)]
+    return {p: next(({"path": paths[exe], "exe": exe, "name": name, "args": list(args)} for q, exe, name, args in tools if q == p), None) for p in PROVIDERS}
 
 
 def tool_environment(search_path: str) -> dict:
@@ -206,10 +241,17 @@ def ide_editors(home: Path | None = None) -> list[dict]:
 def detect(config: dict) -> dict:
     search_path = augmented_path(os.environ.get("PATH", ""), extra_bin_dirs())
     env = tool_environment(search_path)
-    claude = find_executable("claude", config.get("claude_path"), search_path)
-    herdr = find_executable("herdr", config.get("herdr_path"), search_path)
+    names = ["herdr", *dict.fromkeys(exe for _p, exe, _n, _a in CLI_TOOLS)]
+    paths = find_executables({name: config.get(f"{name}_path") for name in names}, search_path)
+    herdr = paths["herdr"]
     running = bool(herdr) and herdr_server_running(herdr, env)
-    return {"ok": True, "host_version": HOST_VERSION, "platform": sys.platform, "claude_path": claude, "herdr_path": herdr, "herdr_running": running, "claude_app": claude_app_installed(env), "ide_editors": ide_editors(), "data_dir": str(DATA_DIR), "env": env}
+    clis = provider_clis(paths)
+    return {"ok": True, "host_version": HOST_VERSION, "platform": sys.platform, "claude_path": paths["claude"], "herdr_path": herdr, "herdr_running": running, "clis": clis, "claude_app": claude_app_installed(env), "codex_app": codex_app_installed(env), "ide_editors": ide_editors(), "data_dir": str(DATA_DIR), "env": env}
+
+
+def claude_cli(found: dict) -> dict:
+    """The Claude Code entry of a detection, also for detections made without provider support."""
+    return (found.get("clis") or {}).get("claude") or {"path": found.get("claude_path"), "exe": "claude", "name": "Claude Code", "args": []}
 
 
 def public_detection(found: dict) -> dict:
@@ -378,10 +420,10 @@ def pane_agent(herdr: str, pane_id: str, env: dict) -> dict:
     return run_herdr(herdr, ["pane", "get", pane_id], env, 10).get("result", {}).get("pane", {})
 
 
-def claude_in_pane(herdr: str, pane_id: str, env: dict) -> bool:
-    """After a start timeout: Claude is running if Herdr sees it in the pane within a few seconds."""
+def agent_in_pane(herdr: str, pane_id: str, env: dict, kind: str = "claude") -> bool:
+    """After a start timeout: the agent is running if Herdr sees it in the pane within a few seconds."""
     for _ in range(HERDR_AGENT_CHECKS):
-        if pane_agent(herdr, pane_id, env).get("agent") == "claude":
+        if pane_agent(herdr, pane_id, env).get("agent") == kind:
             return True
         time.sleep(1)
     return False
@@ -408,9 +450,10 @@ def open_summary_tab(herdr: str, env: dict, label: str) -> dict:
     return {"workspace_id": pane["workspace_id"], "tab_id": pane["tab_id"], "pane_id": pane["pane_id"]}
 
 
-def start_agent(herdr: str, pane_id: str, name: str, prompt: str, env: dict) -> dict:
+def start_agent(herdr: str, pane_id: str, name: str, prompt: str, env: dict, cli: dict | None = None) -> dict:
     """agent start, retried while the pane's shell is still starting: Herdr refuses a pane not yet at its prompt."""
-    argv = ["agent", "start", name, "--kind", "claude", "--pane", pane_id, "--timeout", str(HERDR_START_TIMEOUT_MS), "--", prompt]
+    cli = cli or {"exe": "claude", "args": []}
+    argv = ["agent", "start", name, "--kind", cli["exe"], "--pane", pane_id, "--timeout", str(HERDR_START_TIMEOUT_MS), "--", *cli["args"], prompt]
     deadline = time.monotonic() + HERDR_SHELL_WAIT_SECONDS
     started = run_herdr(herdr, argv, env, HERDR_START_TIMEOUT_MS / 1000 + 15)
     while started.get("error", {}).get("code") == "agent_pane_busy" and time.monotonic() < deadline:
@@ -419,25 +462,26 @@ def start_agent(herdr: str, pane_id: str, name: str, prompt: str, env: dict) -> 
     return started
 
 
-def launch_herdr(found: dict, job: dict, prompt: str, now: dt.datetime) -> dict:
+def launch_herdr(found: dict, job: dict, prompt: str, now: dt.datetime, cli: dict | None = None) -> dict:
     herdr, env = found["herdr_path"], found["env"]
+    cli = cli or claude_cli(found)
     label = tab_label(job["title"])
     opened = open_summary_tab(herdr, env, label)
     pane_id, tab_id = opened["pane_id"], opened["tab_id"]
     record_tab(WORKSPACE_REGISTRY, opened["workspace_id"], tab_id, label, now.timestamp())
     raised = focus_herdr_window(env)
     name = agent_name(job["video_id"], now)
-    started = start_agent(herdr, pane_id, name, prompt, env)
+    started = start_agent(herdr, pane_id, name, prompt, env, cli)
     error = started.get("error", {}).get("code")
-    if error and not claude_in_pane(herdr, pane_id, env):
+    if error and not agent_in_pane(herdr, pane_id, env, cli["exe"]):
         run_herdr(herdr, ["tab", "close", tab_id], env, 15)  # closing the last tab also closes the workspace
         raise RuntimeError(f"herdr agent start failed: {started}")
     if error == "timeout":
         run_herdr(herdr, ["agent", "rename", pane_id, name], env, 10)  # a start timeout drops the name
     blocked = error == "agent_not_ready" or pane_agent(herdr, pane_id, env).get("agent_status") == "blocked"
-    note = "Claude is waiting on a prompt in the new tab (first run: trust the folder)." if blocked else "Claude is summarizing in the new tab."
+    note = f"{cli['name']} is waiting on a prompt in the new tab (first run: trust the folder)." if blocked else f"{cli['name']} is summarizing in the new tab."
     run_herdr(herdr, ["notification", "show", "YouTube summary started", "--body", label, "--sound", "none"], env, 10)
-    return {"route": "herdr", "workspace_label": SUMMARY_WORKSPACE_LABEL, "tab_label": label, "workspace_id": opened["workspace_id"], "tab_id": tab_id, "pane_id": pane_id, "agent": name, "blocked": blocked, "raised": raised, "message": note}
+    return {"route": "herdr", "cli": cli["name"], "workspace_label": SUMMARY_WORKSPACE_LABEL, "tab_label": label, "workspace_id": opened["workspace_id"], "tab_id": tab_id, "pane_id": pane_id, "agent": name, "blocked": blocked, "raised": raised, "message": note}
 
 
 ###############################################################################
@@ -445,27 +489,34 @@ def launch_herdr(found: dict, job: dict, prompt: str, now: dt.datetime) -> dict:
 ###############################################################################
 
 
-def claude_app_installed(env: dict) -> bool:
-    """Whether the Claude desktop app has registered its claude:// links on this machine."""
+def app_installed(scheme: str, bundle_id: str, bundles: tuple[str, ...], env: dict) -> bool:
+    """Whether a desktop app has registered its scheme:// links on this machine."""
     try:
         if IS_WINDOWS:
             import winreg
 
-            with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r"claude\shell\open\command"):
+            with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, rf"{scheme}\shell\open\command"):
                 return True
         if IS_MAC:
-            bundles = [Path("/Applications/Claude.app"), Path.home() / "Applications" / "Claude.app"]
-            if any(b.is_dir() for b in bundles):
+            if any(d.is_dir() for b in bundles for d in (Path("/Applications") / b, Path.home() / "Applications" / b)):
                 return True
-            out = subprocess.run(["mdfind", f"kMDItemCFBundleIdentifier == '{CLAUDE_APP_BUNDLE_ID}'"], capture_output=True, text=True, timeout=5, env=env, stdin=subprocess.DEVNULL, check=False)
+            out = subprocess.run(["mdfind", f"kMDItemCFBundleIdentifier == '{bundle_id}'"], capture_output=True, text=True, timeout=5, env=env, stdin=subprocess.DEVNULL, check=False)
             return bool(out.stdout.strip())
         xdg_mime = shutil.which("xdg-mime", path=env.get("PATH"))
         if not xdg_mime:
             return False
-        out = subprocess.run([xdg_mime, "query", "default", "x-scheme-handler/claude"], capture_output=True, text=True, timeout=5, env=env, stdin=subprocess.DEVNULL, check=False)
+        out = subprocess.run([xdg_mime, "query", "default", f"x-scheme-handler/{scheme}"], capture_output=True, text=True, timeout=5, env=env, stdin=subprocess.DEVNULL, check=False)
         return bool(out.stdout.strip())
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+def claude_app_installed(env: dict) -> bool:
+    return app_installed("claude", CLAUDE_APP_BUNDLE_ID, ("Claude.app",), env)
+
+
+def codex_app_installed(env: dict) -> bool:
+    return app_installed("codex", CODEX_APP_BUNDLE_ID, ("ChatGPT.app", "Codex.app"), env)
 
 
 def url_opener(url: str, env: dict) -> list[str] | None:
@@ -505,6 +556,26 @@ def open_claude_app(env: dict, prefill: str = "") -> dict:
     return {"ok": True, "route": "app", "message": "Claude app opened on a new chat."}
 
 
+def codex_app_link(prompt: str, workspace: Path) -> str:
+    """New Codex thread in the given folder with the composer filled in, not sent."""
+    query = urllib.parse.urlencode({"prompt": prompt, "path": str(workspace)}, quote_via=urllib.parse.quote)
+    url = f"{CODEX_APP_URL}?{query}"
+    if len(url) > APP_URL_MAX_CHARS:
+        raise ValueError(f"Codex app link too long ({len(url)} chars, limit {APP_URL_MAX_CHARS})")
+    return url
+
+
+def open_codex_app(message: dict, now: dt.datetime, env: dict) -> dict:
+    if not codex_app_installed(env):
+        return {"ok": False, "reason": "no-app", "message": "The Codex desktop app (ChatGPT) is not installed on this machine."}
+    sweep({"env": env}, now.timestamp())
+    job = validate_job(message)
+    path = write_transcript(job, now)
+    prompt = cli_prompt(str(path.absolute()), job["bullets"], check_safe=False)
+    open_url(codex_app_link(prompt, DATA_DIR), env)
+    return {"ok": True, "route": "app", "message": "Codex app opened on a new thread with the prompt filled in. Press Enter there to send it.", "transcript_path": str(path)}
+
+
 ###############################################################################
 # IDE route: Claude Code extension in VS Code or a fork
 ###############################################################################
@@ -537,12 +608,15 @@ def open_ide(message: dict, now: dt.datetime, env: dict, editors: list[dict] | N
 ###############################################################################
 
 
-def posix_launcher(claude: str, cwd: Path, prompt: str) -> str:
-    return "\n".join(["#!/bin/bash", f"cd {shlex.quote(str(cwd))} || exit 1", f"{shlex.quote(claude)} {shlex.quote(prompt)}", 'exec "${SHELL:-/bin/bash}" -l', ""])
+def posix_launcher(program: str, cwd: Path, prompt: str, args: tuple[str, ...] | list[str] = ()) -> str:
+    command = " ".join(shlex.quote(part) for part in (program, *args, prompt))
+    return "\n".join(["#!/bin/bash", f"cd {shlex.quote(str(cwd))} || exit 1", command, 'exec "${SHELL:-/bin/bash}" -l', ""])
 
 
-def windows_launcher(claude: str, cwd: Path, prompt: str) -> str:
-    return "\r\n".join(["@echo off", "title YouTube summary", f'cd /d "{cwd}"', f'call "{claude}" "{prompt}"', ""])
+def windows_launcher(program: str, cwd: Path, prompt: str, args: tuple[str, ...] | list[str] = ()) -> str:
+    """cmd.exe script; prompt and args pass SAFE_PROMPT_PATTERN, so plain double quotes are enough."""
+    command = " ".join(f'"{part}"' for part in (program, *args, prompt))
+    return "\r\n".join(["@echo off", "title YouTube summary", f'cd /d "{cwd}"', f"call {command}", ""])
 
 
 def write_launcher(content: str, suffix: str, now: dt.datetime) -> Path:
@@ -594,24 +668,25 @@ def linux_terminal_commands(script: str, env: dict) -> list[list[str]]:
     return [[found, *args] for name, args in ordered if (found := shutil.which(name, path=env["PATH"]))]
 
 
-def launch_terminal(found: dict, prompt: str, now: dt.datetime) -> dict:
-    claude, env = found["claude_path"], found["env"]
+def launch_terminal(found: dict, prompt: str, now: dt.datetime, cli: dict | None = None) -> dict:
+    cli = cli or claude_cli(found)
+    program, args, name, env = cli["path"], cli["args"], cli["name"], found["env"]
     prune_launchers(time.time())
     if IS_WINDOWS:
-        script = write_launcher(windows_launcher(claude, DATA_DIR, prompt), ".cmd", now)
+        script = write_launcher(windows_launcher(program, DATA_DIR, prompt, args), ".cmd", now)
         wt = shutil.which("wt.exe", path=env["PATH"]) or shutil.which("wt", path=env["PATH"])
         argv = [wt, "-d", str(DATA_DIR), "cmd.exe", "/k", str(script)] if wt else ["cmd.exe", "/k", str(script)]
         detached_popen(argv, env, DATA_DIR)
-        return {"route": "terminal", "terminal": "Windows Terminal" if wt else "Command Prompt", "message": "Claude Code opened in a new terminal window."}
-    script = write_launcher(posix_launcher(claude, DATA_DIR, prompt), ".command" if IS_MAC else ".sh", now)
+        return {"route": "terminal", "cli": name, "terminal": "Windows Terminal" if wt else "Command Prompt", "message": f"{name} opened in a new terminal window."}
+    script = write_launcher(posix_launcher(program, DATA_DIR, prompt, args), ".command" if IS_MAC else ".sh", now)
     if IS_MAC:
         detached_popen(["open", "-a", "Terminal", str(script)], env, DATA_DIR)
-        return {"route": "terminal", "terminal": "Terminal", "message": "Claude Code opened in a new Terminal window."}
+        return {"route": "terminal", "cli": name, "terminal": "Terminal", "message": f"{name} opened in a new Terminal window."}
     candidates = linux_terminal_commands(str(script), env)
     if not candidates:
         raise RuntimeError("no terminal emulator found; set $TERMINAL or install one (gnome-terminal, konsole, xterm, ...)")
     detached_popen(candidates[0], env, DATA_DIR)
-    return {"route": "terminal", "terminal": Path(candidates[0][0]).name, "message": "Claude Code opened in a new terminal window."}
+    return {"route": "terminal", "cli": name, "terminal": Path(candidates[0][0]).name, "message": f"{name} opened in a new terminal window."}
 
 
 ###############################################################################
@@ -688,9 +763,13 @@ def sweep(found: dict, now_epoch: float, force: bool = False) -> dict:
 
 
 def summarize(message: dict, config: dict, now: dt.datetime) -> dict:
+    provider = message.get("provider") or DEFAULT_PROVIDER
+    if provider not in PROVIDERS:
+        raise ValueError(f"provider must be one of {PROVIDERS}, got {provider!r}")
     found = detect(config)
-    if not found["claude_path"]:
-        return {"ok": False, "reason": "no-claude", "message": "Claude Code is not installed on this machine.", "detect": public_detection(found)}
+    cli = claude_cli(found) if provider == "claude" else (found.get("clis") or {}).get(provider)
+    if not cli or not cli.get("path"):
+        return {"ok": False, "reason": f"no-{provider}", "message": MISSING_CLI[provider], "detect": public_detection(found)}
     sweep(found, now.timestamp())
     job = validate_job(message)
     path = write_transcript(job, now)
@@ -701,7 +780,7 @@ def summarize(message: dict, config: dict, now: dt.datetime) -> dict:
     if route == "herdr" and not found["herdr_running"]:
         return {"ok": False, "reason": "no-herdr", "message": "No Herdr server is running.", "detect": public_detection(found)}
     use_herdr = found["herdr_running"] and route != "terminal" and not message.get("no_herdr")
-    launched = launch_herdr(found, job, prompt, now) if use_herdr else launch_terminal(found, prompt, now)
+    launched = launch_herdr(found, job, prompt, now, cli) if use_herdr else launch_terminal(found, prompt, now, cli)
     return {"ok": True, **launched, "transcript_path": str(path), "detect": public_detection(found)}
 
 
@@ -718,6 +797,8 @@ def handle(message: dict, config: dict) -> dict:
         return open_ide(message, dt.datetime.now().astimezone(), tool_environment(search_path))
     if kind == "open-app":
         search_path = augmented_path(os.environ.get("PATH", ""), extra_bin_dirs())
+        if message.get("provider") == "codex":
+            return open_codex_app(message, dt.datetime.now().astimezone(), tool_environment(search_path))
         return open_claude_app(tool_environment(search_path), str(message.get("prefill", "")))
     if kind == "ping":
         return {"ok": True, "host_version": HOST_VERSION}
