@@ -21,8 +21,9 @@
       login: /^\/(login|logout|signup)/,
     },
     'gemini.google.com': {
-      editor: 'rich-textarea .ql-editor[contenteditable="true"], div.ql-editor[contenteditable="true"][role="textbox"]',
-      send: 'button.send-button, button[aria-label="Send message"], button[aria-label*="Send" i]',
+      // The Lexical box (data-test-id="prompt-input") replaced the Quill one (.ql-editor) in December 2026.
+      editor: '[data-test-id="prompt-input"][contenteditable="true"], rich-textarea .ql-editor[contenteditable="true"], div.ql-editor[contenteditable="true"][role="textbox"]',
+      send: 'button[data-test-id="send-button"], button.send-button, button[aria-label="Send message"], button[aria-label*="Send" i]',
       login: null,
     },
     'chatgpt.com': {
