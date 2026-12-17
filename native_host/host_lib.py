@@ -60,7 +60,7 @@ from pathlib import Path
 ###############################################################################
 
 HOST_NAME = "com.ytclaude.summarizer"
-HOST_VERSION = "1.9.0"
+HOST_VERSION = "1.9.1"
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 DATA_DIR = Path(os.environ.get("YT_SUMMARY_HOME") or os.environ.get("YT_CLAUDE_HOME") or Path.home() / ".yt-summary")  # install.py moves ~/.yt-claude-summary here
@@ -135,6 +135,9 @@ ANTIGRAVITY_TOKEN = re.compile(rb"agy_session_csrf_token.{0,8}?([0-9a-f]{8}-[0-9
 ANTIGRAVITY_RPC = "http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/{method}"
 ANTIGRAVITY_START_SECONDS = 45                                                              # a cold start takes a while
 ANTIGRAVITY_EFFORTS = {"low": "Low", "medium": "Medium", "high": "High", "xhigh": "XHigh"}  # as its model menu writes them
+ANTIGRAVITY_OPEN_SECONDS = 20                                                               # the new conversation reaches the sidebar within a few seconds
+CONVERSATION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+TERMINAL_UNTRUSTED = DATA_DIR / "terminal_not_trusted"                                       # Terminal lacked Accessibility: skip it for a day
 HOST_SCRIPT = Path(__file__).with_name("yt_claude_host.py")
 LOGGER = logging.getLogger("yt_claude_host")
 
@@ -1056,6 +1059,120 @@ def send_to_antigravity(prompt: str, transcript: Path, model: str | None, effort
     return cascade, label
 
 
+def ax_api():
+    """macOS Accessibility and CoreFoundation through ctypes, so the helper stays standard library only."""
+    import ctypes
+    vp = ctypes.c_void_p
+    cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    ax = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+    signatures = {
+        (ax, "AXIsProcessTrusted"): ([], ctypes.c_bool),
+        (ax, "AXUIElementCreateApplication"): ([ctypes.c_int], vp),
+        (ax, "AXUIElementCopyAttributeValue"): ([vp, vp, ctypes.POINTER(vp)], ctypes.c_int32),
+        (ax, "AXUIElementSetAttributeValue"): ([vp, vp, vp], ctypes.c_int32),
+        (ax, "AXUIElementPerformAction"): ([vp, vp], ctypes.c_int32),
+        (cf, "CFStringCreateWithCString"): ([vp, ctypes.c_char_p, ctypes.c_uint32], vp),
+        (cf, "CFStringGetCString"): ([vp, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32], ctypes.c_bool),
+        (cf, "CFGetTypeID"): ([vp], ctypes.c_ulong),
+        (cf, "CFURLGetTypeID"): ([], ctypes.c_ulong),
+        (cf, "CFArrayGetTypeID"): ([], ctypes.c_ulong),
+        (cf, "CFArrayGetCount"): ([vp], ctypes.c_long),
+        (cf, "CFArrayGetValueAtIndex"): ([vp, ctypes.c_long], vp),
+        (cf, "CFURLGetString"): ([vp], vp),
+    }
+    for (lib, name), (args, result) in signatures.items():
+        getattr(lib, name).argtypes, getattr(lib, name).restype = args, result
+    return ctypes, cf, ax
+
+
+def press_link(pid: int, url_end: str, wait: float) -> str:
+    """Press every link to a page ending in url_end inside an app's web views, once one appears: 'pressed',
+    'not trusted' when this process lacks Accessibility, or 'not found'. Every copy is pressed because an
+    Electron app can keep a hidden web view beside the live one."""
+    ctypes, cf, ax = ax_api()
+    if not ax.AXIsProcessTrusted():
+        return "not trusted"
+    utf8 = 0x08000100
+    names: dict[str, int] = {}
+
+    def name(text: str) -> int:
+        return names.setdefault(text, cf.CFStringCreateWithCString(None, text.encode(), utf8))
+
+    def get(element: int, attribute: str) -> int | None:
+        out = ctypes.c_void_p()
+        return out.value if ax.AXUIElementCopyAttributeValue(element, name(attribute), ctypes.byref(out)) == 0 else None
+
+    def url_of(element: int) -> str:
+        url = get(element, "AXURL")
+        if not url or cf.CFGetTypeID(url) != cf.CFURLGetTypeID():
+            return ""
+        buffer = ctypes.create_string_buffer(4096)
+        return buffer.value.decode() if cf.CFStringGetCString(cf.CFURLGetString(url), buffer, 4096, utf8) else ""
+
+    def walk(element: int, depth: int, links: list[int]) -> None:
+        if url_of(element).endswith(url_end) and get(element, "AXChildren"):    # a link, not the web view showing that page
+            links.append(element)
+        children = get(element, "AXChildren")
+        if depth < 60 and children and cf.CFGetTypeID(children) == cf.CFArrayGetTypeID():
+            for index in range(cf.CFArrayGetCount(children)):
+                walk(cf.CFArrayGetValueAtIndex(children, index), depth + 1, links)
+
+    app = ax.AXUIElementCreateApplication(pid)
+    ax.AXUIElementSetAttributeValue(app, name("AXManualAccessibility"), ctypes.c_void_p.in_dll(cf, "kCFBooleanTrue"))  # Electron builds its tree on request
+    deadline = time.monotonic() + wait
+    while True:
+        links: list[int] = []
+        windows = get(app, "AXWindows")
+        if windows and cf.CFGetTypeID(windows) == cf.CFArrayGetTypeID():
+            for index in range(cf.CFArrayGetCount(windows)):
+                walk(cf.CFArrayGetValueAtIndex(windows, index), 0, links)
+        if links:
+            for link in links:
+                ax.AXUIElementPerformAction(link, name("AXPress"))
+            return "pressed"
+        if time.monotonic() > deadline:
+            return "not found"
+        time.sleep(0.7)
+
+
+def open_antigravity_conversation(cascade: str, env: dict, wait: float = ANTIGRAVITY_OPEN_SECONDS) -> str:
+    """Show a conversation in the Antigravity app by pressing its sidebar link: the app has no link or
+    command that opens one."""
+    if not CONVERSATION_ID.match(cascade):
+        raise ValueError(f"not a conversation id: {cascade!r}")
+    try:
+        pids = subprocess.run(["pgrep", "-x", "Antigravity"], capture_output=True, text=True, timeout=5, env=env, stdin=subprocess.DEVNULL, check=False).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        pids = []
+    if not pids:
+        return "app not running"
+    result = press_link(int(pids[0]), f"/c/{cascade}", wait)
+    if result == "not trusted" and os.environ.get("TERM_PROGRAM") == "Apple_Terminal":
+        TERMINAL_UNTRUSTED.write_text(dt.datetime.now().isoformat(), encoding="utf-8")
+    return result
+
+
+def start_antigravity_open(cascade: str, env: dict, now: dt.datetime) -> str:
+    """Open the conversation from a process macOS lets use Accessibility: this helper when the browser that
+    started it is allowed, else Terminal in the background, as this repo's browser loader already needs.
+    Returns who does it, or '' when neither can."""
+    argv = [background_python(), str(HOST_SCRIPT), "--antigravity-open", cascade]
+    if ax_api()[2].AXIsProcessTrusted():
+        detached_popen(argv, env, DATA_DIR)
+        return "helper"
+    try:
+        recent = now.timestamp() - TERMINAL_UNTRUSTED.stat().st_mtime < 24 * 3600
+    except OSError:
+        recent = False
+    if recent:
+        return ""
+    prune_launchers(now.timestamp())
+    script = write_launcher("\n".join(["#!/bin/bash", " ".join(shlex.quote(part) for part in argv) + " >/dev/null 2>&1", "exit 0", ""]), "-antigravity.command", now)
+    detached_popen(["open", "-g", "-a", "Terminal", str(script)], env, DATA_DIR)
+    return "terminal"
+
+
+
 def open_antigravity_app(message: dict, now: dt.datetime, env: dict) -> dict:
     """On macOS the helper starts the conversation and sends the prompt through the app's own local server,
     since the app's link only fills a prompt in and keeps no conversations with the agy CLI."""
@@ -1075,8 +1192,14 @@ def open_antigravity_app(message: dict, now: dt.datetime, env: dict) -> dict:
             LOGGER.warning("Antigravity send failed, filling the prompt in instead: %s", exc)
             reason = str(exc)
         else:
-            LOGGER.info("Antigravity conversation %s started on %s", cascade, label)
-            return {**reply, "choice_applied": True, "message": f"Sent to the Antigravity app on {label}. It is the newest conversation in the app's sidebar."}
+            try:
+                opener = start_antigravity_open(cascade, env, now)
+            except (OSError, AttributeError) as exc:            # no Accessibility API here: the sidebar still has it
+                LOGGER.warning("could not start opening the Antigravity conversation: %s", exc)
+                opener = ""
+            LOGGER.info("Antigravity conversation %s started on %s; opened by %s", cascade, label, opener or "nobody")
+            where = "The app opens on it." if opener else "It is the newest conversation in the app's sidebar."
+            return {**reply, "choice_applied": True, "message": f"Sent to the Antigravity app on {label}. {where}"}
         open_url(antigravity_app_link(prompt), env)
         return {**reply, "message": f"The helper could not send it ({reason}), so the Antigravity app has the prompt filled in. Press Enter there to send it."}
     open_url(antigravity_app_link(prompt), env)
@@ -1165,7 +1288,16 @@ def write_launcher(content: str, suffix: str, now: dt.datetime) -> Path:
     with path.open("w", encoding="utf-8", newline="") as handle:
         handle.write(content)
     path.chmod(0o755)
+    if IS_MAC:
+        clear_quarantine(path)
     return path
+
+
+def clear_quarantine(path: Path) -> None:
+    """A browser-started helper inherits the browser's quarantine, and macOS then refuses to run a script
+    the helper wrote itself and moves it to the Trash."""
+    import ctypes
+    ctypes.CDLL(None).removexattr(str(path).encode(), b"com.apple.quarantine", 0)
 
 
 def prune_launchers(now_epoch: float) -> None:
