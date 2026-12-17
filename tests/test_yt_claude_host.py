@@ -981,6 +981,14 @@ def test_launchers_lose_the_browsers_quarantine_on_macos(host, tmp_path):
     host.clear_quarantine(path)                                    # nothing left to remove is fine
 
 
+def test_two_launchers_in_the_same_second_get_their_own_files(host, monkeypatch, tmp_path):
+    monkeypatch.setattr(host, "LAUNCHER_DIR", tmp_path / "launchers")
+    first = host.write_launcher("codex\n", ".command", NOW)
+    second = host.write_launcher("agy\n", ".command", NOW)
+    assert first != second and first.read_text() == "codex\n" and second.read_text() == "agy\n"
+    assert second.name == f"{NOW:%Y-%m-%d_%H%M%S}-1.command"
+
+
 def test_open_antigravity_app_fills_the_prompt_in_when_the_send_fails(host, monkeypatch):
     opened = []
     monkeypatch.setattr(host, "IS_MAC", True)
