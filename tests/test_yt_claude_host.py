@@ -929,12 +929,56 @@ def test_open_antigravity_app_sends_it_on_macos(host, monkeypatch):
     monkeypatch.setattr(host, "antigravity_app_installed", lambda env: True)
     monkeypatch.setattr(host, "open_url", lambda url, env: opened.append(url))
     monkeypatch.setattr(host, "send_to_antigravity", lambda prompt, path, model, effort, env: ("c-1", f"{model} {effort}"))
+    monkeypatch.setattr(host, "start_antigravity_open", lambda cascade, env, now: "terminal")
     reply = host.handle({"type": "open-app", "provider": "gemini", **JOB, "model": "gemini-4-neon", "effort": "high"}, {})
     assert reply["ok"] and reply["route"] == "app" and reply["choice_applied"]
-    assert reply["message"].startswith("Sent to the Antigravity app on gemini-4-neon high.")
-    assert opened == ["antigravity://open"]
+    assert reply["message"] == "Sent to the Antigravity app on gemini-4-neon high. The app opens on it."
+    monkeypatch.setattr(host, "start_antigravity_open", lambda cascade, env, now: "")
+    assert host.handle({"type": "open-app", "provider": "gemini", **JOB}, {})["message"].endswith("the newest conversation in the app's sidebar.")
+    assert opened == ["antigravity://open", "antigravity://open"]
     monkeypatch.setattr(host, "antigravity_app_installed", lambda env: False)
     assert host.handle({"type": "open-app", "provider": "gemini", **JOB}, {})["reason"] == "no-app"
+
+
+class FakeAx:
+    def __init__(self, trusted):
+        self.trusted = trusted
+
+    def AXIsProcessTrusted(self):
+        return self.trusted
+
+
+def test_the_conversation_opens_from_the_helper_when_trusted_else_from_terminal(host, monkeypatch, popen_log, tmp_path):
+    cascade = "9009ab7c-82e5-4be2-a54d-5cf8ab390489"
+    monkeypatch.setattr(host, "LAUNCHER_DIR", tmp_path / "launchers")
+    monkeypatch.setattr(host, "TERMINAL_UNTRUSTED", tmp_path / "terminal_not_trusted")
+    monkeypatch.setattr(host, "ax_api", lambda: (None, None, FakeAx(True)))
+    assert host.start_antigravity_open(cascade, {}, NOW) == "helper"
+    assert popen_log[0]["argv"][1:] == [str(host.HOST_SCRIPT), "--antigravity-open", cascade]
+    monkeypatch.setattr(host, "ax_api", lambda: (None, None, FakeAx(False)))
+    assert host.start_antigravity_open(cascade, {}, NOW) == "terminal"
+    assert popen_log[1]["argv"][:4] == ["open", "-g", "-a", "Terminal"]
+    script = Path(popen_log[1]["argv"][4])
+    assert script.suffix == ".command" and f"--antigravity-open {cascade} >/dev/null" in script.read_text()
+    (tmp_path / "terminal_not_trusted").write_text("x")
+    assert host.start_antigravity_open(cascade, {}, NOW) == "" and len(popen_log) == 2
+
+
+def test_open_antigravity_conversation_takes_only_a_conversation_id(host, monkeypatch):
+    with pytest.raises(ValueError):
+        host.open_antigravity_conversation("x; rm -rf ~", {})
+    monkeypatch.setattr(host.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 1, "", ""))
+    assert host.open_antigravity_conversation("9009ab7c-82e5-4be2-a54d-5cf8ab390489", {}) == "app not running"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS quarantine")
+def test_launchers_lose_the_browsers_quarantine_on_macos(host, tmp_path):
+    path = tmp_path / "x.command"
+    path.write_text("#!/bin/bash\n")
+    subprocess.run(["xattr", "-w", "com.apple.quarantine", "0081;6b237dc4;Brave;", str(path)], check=True)
+    host.clear_quarantine(path)
+    assert "com.apple.quarantine" not in subprocess.run(["xattr", str(path)], capture_output=True, text=True).stdout
+    host.clear_quarantine(path)                                    # nothing left to remove is fine
 
 
 def test_open_antigravity_app_fills_the_prompt_in_when_the_send_fails(host, monkeypatch):
