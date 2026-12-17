@@ -149,9 +149,11 @@ async function openClaudeApp(video, length, customPrompt, choice = {}, claudeSee
   return { ...reply, pasteNeeded: Boolean(clipboard) };
 }
 
-// Codex desktop app: the helper writes the transcript file and opens a thread whose prompt points at it.
-async function openCodexApp(video, length, customPrompt, choice = {}) {
-  const job = { type: 'open-app', provider: 'codex', video_id: video.videoId, title: video.title, bullets: length, document: buildDocument(video, length, customPrompt), model: choice.model || undefined, effort: choice.effort || undefined };
+// Codex and Antigravity desktop apps: the helper writes the transcript file. For Codex it runs the summary
+// in the background and opens the finished thread; Antigravity opens with the prompt filled in.
+async function openAgentApp(provider, video, length, customPrompt, choice = {}) {
+  const pick = provider === 'codex' ? { model: choice.model || undefined, effort: choice.effort || undefined } : {};
+  const job = { type: 'open-app', provider, video_id: video.videoId, title: video.title, bullets: length, document: buildDocument(video, length, customPrompt), ...pick };
   return nativeRequest(job, SUMMARIZE_TIMEOUT_MS);
 }
 
@@ -297,14 +299,14 @@ async function summarizeTab(tab, options = {}) {
     const claudeSeen = detection.claudeSeen || {};
     const site = WEB[provider].site;
     let fallbackReason = null;
-    if (route === 'app' && provider === 'codex') {
-      progress(`Opening ${labels.app}...`);
-      const reply = await openCodexApp(video, length, customPrompt, choice).catch((err) => ({ ok: false, message: err.message }));
+    if (route === 'app' && provider !== 'claude') {
+      progress(`Starting the ${APP_NAMES[provider]}...`);
+      const reply = await openAgentApp(provider, video, length, customPrompt, choice).catch((err) => ({ ok: false, message: err.message }));
       if (reply.ok) {
-        done(`Codex app opened for the ${what} summary of "${video.title}": ${reply.message || 'the prompt is filled in. Press Enter there to send it.'}`);
+        done(`${APP_NAMES[provider]}, ${what} summary of "${video.title}": ${reply.message || 'the prompt is filled in. Press Enter there to send it.'}`);
         return { ok: true, route: 'app', provider, ...reply };
       }
-      fallbackReason = `${APP_NAMES.codex} failed: ${reply.message}`;
+      fallbackReason = `${APP_NAMES[provider]} failed: ${reply.message}`;
       progress(`${fallbackReason}. Using ${site} instead...`);
     } else if (route === 'app') {
       progress(`Opening ${labels.app}...`);

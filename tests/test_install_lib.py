@@ -153,30 +153,20 @@ def toml_basic(path: Path) -> str:
 
 
 @pytest.mark.parametrize("folder", [PurePosixPath("/Users/x/.yt-summary"), PureWindowsPath(r"C:\Users\x\.yt-summary")])
-def test_codex_trust_entry_is_valid_toml_for_both_path_styles(lib: types.ModuleType, tmp_path: Path, folder: Path) -> None:
+def test_the_old_codex_trust_entry_is_valid_toml_for_both_path_styles(lib: types.ModuleType, tmp_path: Path, folder: Path) -> None:
     config = tmp_path / "config.toml"
-    assert "now trusts" in lib.trust_codex_folder(config, folder)
-    assert tomllib.loads(config.read_text()) == {"projects": {str(folder): {"trust_level": "trusted"}}}
-    assert lib.trust_codex_folder(config, folder) is None
+    header, line = lib.codex_trust_block(folder)
+    config.write_text(f'model = "x"\n\n{header}\n{line}\n')
+    assert tomllib.loads(config.read_text()) == {"model": "x", "projects": {str(folder): {"trust_level": "trusted"}}}
     assert lib.untrust_codex_folder(config, folder) is True
+    assert tomllib.loads(config.read_text()) == {"model": "x"}
 
 
-def test_codex_trust_is_appended_once_and_removed_on_uninstall(lib, tmp_path):
+def test_untrust_removes_only_the_entry_an_older_install_added(lib, tmp_path):
     config = tmp_path / "config.toml"
-    config.write_text('model = "x"')
     folder = tmp_path / "data"
-    assert "now trusts" in lib.trust_codex_folder(config, folder)
-    assert lib.trust_codex_folder(config, folder) is None
-    assert config.read_text() == f'model = "x"\n\n[projects."{toml_basic(folder)}"]\ntrust_level = "trusted"\n'
+    config.write_text(f'model = "x"\n\n[projects."{toml_basic(folder)}"]\ntrust_level = "trusted"\n')
     assert lib.untrust_codex_folder(config, folder) is True
     assert 'projects' not in config.read_text() and lib.untrust_codex_folder(config, folder) is False
-
-
-def test_codex_trust_respects_an_entry_the_owner_already_has(lib, tmp_path):
-    config = tmp_path / "config.toml"
-    folder = tmp_path / "data"
     config.write_text(f'[projects."{toml_basic(folder)}"]\ntrust_level = "untrusted"\n')
-    assert lib.trust_codex_folder(config, folder) is None
-    assert "untrusted" in config.read_text()
-    config.write_text(f"[projects.'{folder}']\ntrust_level = \"trusted\"\n")
-    assert lib.trust_codex_folder(config, folder) is None
+    assert lib.untrust_codex_folder(config, folder) is False and "untrusted" in config.read_text()

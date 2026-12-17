@@ -178,27 +178,8 @@ def codex_trust_block(folder: Path) -> tuple[str, str]:
     return f'[projects."{key}"]', 'trust_level = "trusted"'
 
 
-def trust_codex_folder(config: Path, folder: Path) -> str | None:
-    """Mark the data folder trusted in Codex's user config: Codex reads a folder's .codex/config.toml, where the
-    helper writes the model and effort picked for the Codex app, only for a folder trusted by its exact path."""
-    header, line = codex_trust_block(folder)
-    try:
-        text = config.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        text = ""
-    except OSError:
-        return None
-    literal = f"[projects.'{folder}']"                                  # the same key as a TOML literal string
-    if header in text or literal in text:
-        return None                                                    # trusted already, or the owner decided otherwise
-    config.parent.mkdir(parents=True, exist_ok=True)
-    with config.open("a", encoding="utf-8") as stream:
-        stream.write(("\n" if text and not text.endswith("\n") else "") + f"\n{header}\n{line}\n")
-    return f"Codex now trusts {folder}, so the Codex app runs the model and effort picked in the popup."
-
-
 def untrust_codex_folder(config: Path, folder: Path) -> bool:
-    """Remove the trust entry trust_codex_folder wrote, and only that."""
+    """Remove the trust entry install.py 1.10 added for the Codex app's project config, and only that."""
     header, line = codex_trust_block(folder)
     try:
         text = config.read_text(encoding="utf-8")

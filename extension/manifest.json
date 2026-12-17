@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "YouTube to Claude Summary",
-  "version": "1.10.0",
+  "version": "1.11.0",
   "description": "Summarize the YouTube video you are watching in 5 or 10 bullets, or with your own prompt, with Claude, Gemini or Codex: on the web, in the desktop app, in the CLI, in Herdr or in your editor.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAys9XcOXtAtMmnJoiaygmTBLV7FvkPwj+vLGVleaPUswmm5/7x2ihYrkO7yeDYSsY6SHb8awxFlHQ3a6qQMVwYcv252sfETBrbxCQI1VhgZBBzEWFAp95Qknj5V/Qmjdya1GNyTZ/pq0p/MScC0xtjED6Osal5yaTov8mUqv348FSHWWpo1eHV+fB/iCo18itLcMwINJ2P6om8Zh+QOCv/r7fEamFKL5HPQneRuh9qvEhmijO17l+m7uTrnQISEfOgeG9e2p57CBiONM64PufrRghWDvG+RA/zwNEwNCBf45kfpghrosBCUo0xWC8q7QkLEBQwBUXriDr9OOJt3ubDQIDAQAB",
   "minimum_chrome_version": "116",
