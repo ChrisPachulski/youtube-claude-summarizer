@@ -1,31 +1,51 @@
-"""Draw the extension icons (rounded orange square, play triangle, three bullet lines)."""
+"""Make the extension icons from tools/icon_source.png: a mortar and pestle grinding film into orange powder.
+
+Each size is the source squared, scaled down and cut to a rounded square. The two smallest
+sizes zoom in on the bowl and get extra contrast and color, so the toolbar icon stays legible.
+"""
 
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
-ICON_DIR = Path(__file__).resolve().parent.parent / "extension" / "icons"
+ROOT = Path(__file__).resolve().parent.parent
+SOURCE = ROOT / "tools" / "icon_source.png"
+ICON_DIR = ROOT / "extension" / "icons"
 SIZES = (16, 32, 48, 128)
-SCALE = 8  # draw large, downsample for smooth edges
-ORANGE = (194, 65, 12, 255)
-WHITE = (255, 255, 255, 255)
+MASTER = 1024
+INSET = 0.012
+RADIUS = 0.22
+ZOOM = {16: 0.78, 32: 0.86}
+BOOST = {16: 1.15, 32: 1.05}
 
 
-def draw_icon(size: int) -> Image.Image:
-    big = size * SCALE
-    img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    d.rounded_rectangle([0, 0, big - 1, big - 1], radius=big * 0.22, fill=ORANGE)
-    u = big / 16
-    d.polygon([(3 * u, 3.5 * u), (3 * u, 9.5 * u), (8 * u, 6.5 * u)], fill=WHITE)
-    for row, width in ((11.0, 10.0), (13.2, 7.0)):
-        d.rounded_rectangle([3 * u, row * u, (3 + width) * u, (row + 1.2) * u], radius=0.6 * u, fill=WHITE)
-    d.rounded_rectangle([9.5 * u, 4.4 * u, 13 * u, 5.6 * u], radius=0.6 * u, fill=WHITE)
-    d.rounded_rectangle([9.5 * u, 7.4 * u, 13 * u, 8.6 * u], radius=0.6 * u, fill=WHITE)
-    return img.resize((size, size), Image.LANCZOS)
+def rounded_mask(size: int) -> Image.Image:
+    mask = Image.new("L", (size, size), 0)
+    pad = size * INSET
+    ImageDraw.Draw(mask).rounded_rectangle([pad, pad, size - 1 - pad, size - 1 - pad], radius=size * RADIUS, fill=255)
+    return mask
 
 
+def make_icon(source: Image.Image, size: int) -> Image.Image:
+    art = source
+    keep = ZOOM.get(size)
+    if keep:
+        side = MASTER * keep
+        lo = (MASTER - side) / 2
+        art = source.crop((round(lo), round(lo), round(lo + side), round(lo + side))).resize((MASTER, MASTER), Image.LANCZOS)
+    icon = art.resize((size, size), Image.LANCZOS)
+    boost = BOOST.get(size)
+    if boost:
+        icon = ImageEnhance.Contrast(ImageEnhance.Color(icon).enhance(boost)).enhance(boost)
+        icon = icon.filter(ImageFilter.UnsharpMask(radius=1, percent=60, threshold=0))
+    out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    big_mask = rounded_mask(MASTER).resize((size, size), Image.LANCZOS)
+    out.paste(icon.convert("RGBA"), (0, 0), big_mask)
+    return out
+
+
+source = Image.open(SOURCE).convert("RGB").resize((MASTER, MASTER), Image.LANCZOS)
 ICON_DIR.mkdir(parents=True, exist_ok=True)
 for SIZE in SIZES:
-    draw_icon(SIZE).save(ICON_DIR / f"icon{SIZE}.png")
+    make_icon(source, SIZE).save(ICON_DIR / f"icon{SIZE}.png", optimize=True)
 print(sorted(p.name for p in ICON_DIR.glob("*.png")))
