@@ -29,7 +29,8 @@ Requests (provider is "claude" when absent, or "gemini" or "codex"):
            background; when that run ends, the Codex desktop app opens on its thread.
     {"type": "open-app", "provider": "gemini", "video_id", "title", "bullets", "document"}
         -> writes the transcript document, then opens the Antigravity app on a new
-           conversation through antigravity://open with the prompt filled in, not sent.
+           conversation through antigravity://open with the prompt filled in; on macOS
+           a background helper presses Enter once the app is in front.
 
 Standard library only, so it runs on any Python 3.9+ on Windows, macOS and Linux.
 """
@@ -57,7 +58,7 @@ from pathlib import Path
 ###############################################################################
 
 HOST_NAME = "com.ytclaude.summarizer"
-HOST_VERSION = "1.8.0"
+HOST_VERSION = "1.8.1"
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 DATA_DIR = Path(os.environ.get("YT_SUMMARY_HOME") or os.environ.get("YT_CLAUDE_HOME") or Path.home() / ".yt-summary")  # install.py moves ~/.yt-claude-summary here
@@ -126,6 +127,17 @@ CODEX_APP_RUN_TIMEOUT_SECONDS = 900
 THREAD_ID_PATTERN = re.compile(r"^[0-9A-Fa-f][0-9A-Fa-f-]{7,63}$")
 ANTIGRAVITY_APP_URL = "antigravity://open"
 ANTIGRAVITY_APP_BUNDLE_ID = "com.google.antigravity"
+ANTIGRAVITY_PROCESS = "Antigravity"                              # its macOS process name, for the Enter key
+ENTER_APPS = (ANTIGRAVITY_PROCESS,)                              # the only apps --app-enter may type into
+APP_FRONT_WAIT_SECONDS = 30                                      # a cold start takes a while
+APP_SETTLE_SECONDS = 2.5                                         # the link's text lands after the window comes up
+ENTER_SCRIPT = ('tell application "System Events"\n'
+                '  if frontmost of process "{name}" then\n'
+                '    key code 36\n'
+                '    return "sent"\n'
+                '  end if\n'
+                'end tell\n'
+                'return "not in front"')
 HOST_SCRIPT = Path(__file__).with_name("yt_claude_host.py")
 LOGGER = logging.getLogger("yt_claude_host")
 
@@ -957,16 +969,53 @@ def antigravity_app_link(prompt: str) -> str:
     return url
 
 
+def front_app(env: dict) -> str:
+    """The name of the app in front on macOS, read without any permission ('' when unknown)."""
+    try:
+        asn = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True, timeout=5, env=env, stdin=subprocess.DEVNULL, check=False).stdout.strip()
+        if not asn:
+            return ""
+        info = subprocess.run(["lsappinfo", "info", "-only", "name", asn], capture_output=True, text=True, timeout=5, env=env, stdin=subprocess.DEVNULL, check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    found = re.search(r'"LSDisplayName"="([^"]*)"', info)
+    return found.group(1) if found else ""
+
+
+def press_enter_in(process: str, env: dict, wait: float = APP_FRONT_WAIT_SECONDS, settle: float = APP_SETTLE_SECONDS) -> str:
+    """Press Enter in an app once it is in front: 'sent', or why not. macOS lets this through only for a
+    browser allowed under Privacy & Security > Accessibility, since the browser started this helper."""
+    if process not in ENTER_APPS:
+        raise ValueError(f"will not type into {process!r}")
+    deadline = time.monotonic() + wait
+    while front_app(env) != process:
+        if time.monotonic() > deadline:
+            return "not in front"
+        time.sleep(0.5)
+    time.sleep(settle)
+    try:
+        out = subprocess.run(["osascript", "-e", ENTER_SCRIPT.format(name=process)], capture_output=True, text=True, timeout=15, env=env, stdin=subprocess.DEVNULL, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return str(exc)
+    return out.stdout.strip() if out.returncode == 0 else (out.stderr.strip() or f"osascript exit {out.returncode}")
+
+
 def open_antigravity_app(message: dict, now: dt.datetime, env: dict) -> dict:
     """Antigravity's link fills in a new conversation's prompt but cannot send it, and its app keeps no
-    conversations with the agy CLI, so the summary waits there for Enter."""
+    conversations with the agy CLI; on macOS a background helper presses Enter once the app is in front."""
     if not antigravity_app_installed(env):
         return {"ok": False, "reason": "no-app", "message": "The Antigravity desktop app is not installed on this machine."}
     sweep({"env": env}, now.timestamp())
     job = validate_job(message)
     path = write_transcript(job, now)
     open_url(antigravity_app_link(cli_prompt(str(path.absolute()), job["bullets"], check_safe=False)), env)
-    return {"ok": True, "route": "app", "message": "Antigravity app opened on a new conversation with the prompt filled in. Press Enter there to send it.",
+    if IS_MAC:
+        detached_popen([background_python(), str(HOST_SCRIPT), "--app-enter", ANTIGRAVITY_PROCESS], env, DATA_DIR)
+        message_text = ("Antigravity app opened with the prompt filled in, and the helper presses Enter once the app is in front. "
+                        "If it stays unsent, allow your browser under System Settings > Privacy & Security > Accessibility.")
+    else:
+        message_text = "Antigravity app opened on a new conversation with the prompt filled in. Press Enter there to send it."
+    return {"ok": True, "route": "app", "message": message_text,
             "transcript_path": str(path), "choice_applied": False}
 
 

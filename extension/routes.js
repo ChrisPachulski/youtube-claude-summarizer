@@ -140,7 +140,7 @@ export function routeLabels(provider, found) {
     herdr: `${cli} in a new tab of the Herdr workspace "YouTube summaries"`,
     rex: `${cli} in a new window of the Rex session "YouTube summaries"`,
     terminal: `${cli} in a new terminal window`,
-    app: { codex: 'the finished summary in a new Codex app thread', gemini: 'a new Antigravity app conversation, prompt filled in' }[provider] || 'a new chat in the Claude app',
+    app: { codex: 'the finished summary in a new Codex app thread', gemini: 'a new Antigravity app conversation, sent for you on macOS' }[provider] || 'a new chat in the Claude app',
     ide: 'a new Claude Code tab in your editor, prompt filled in',
     browser: `a new ${WEB[provider].site} conversation`,
     ...editors,

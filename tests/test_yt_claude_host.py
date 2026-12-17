@@ -880,8 +880,28 @@ def test_open_antigravity_app_fills_in_the_prompt(host, monkeypatch, popen_log):
     assert reply["ok"] and reply["route"] == "app" and not reply["choice_applied"]
     argv = popen_log[0]["argv"]
     assert argv[0] == "open" and argv[1].startswith("antigravity://open?prompt=Summarize%20the%20YouTube%20video%20in%20")
+    assert popen_log[1]["argv"][1:] == [str(host.HOST_SCRIPT), "--app-enter", "Antigravity"]
     monkeypatch.setattr(host, "antigravity_app_installed", lambda env: False)
     assert host.handle({"type": "open-app", "provider": "gemini", **JOB}, {})["reason"] == "no-app"
+
+
+def test_enter_is_pressed_only_once_the_app_is_in_front(host, monkeypatch):
+    fronts = iter(["Brave Browser", "Brave Browser", "Antigravity"])
+    monkeypatch.setattr(host, "front_app", lambda env: next(fronts))
+    monkeypatch.setattr(host.time, "sleep", lambda s: None)
+    ran = []
+    monkeypatch.setattr(host.subprocess, "run", lambda argv, **kw: ran.append(argv) or subprocess.CompletedProcess(argv, 0, "sent\n", ""))
+    assert host.press_enter_in("Antigravity", {}) == "sent"
+    assert ran[0][:2] == ["osascript", "-e"] and 'frontmost of process "Antigravity"' in ran[0][2] and "key code 36" in ran[0][2]
+
+
+def test_enter_waits_no_longer_than_its_limit_and_types_nowhere_else(host, monkeypatch):
+    monkeypatch.setattr(host, "front_app", lambda env: "Discord")
+    monkeypatch.setattr(host.time, "sleep", lambda s: None)
+    monkeypatch.setattr(host.subprocess, "run", lambda *a, **kw: pytest.fail("typed while another app was in front"))
+    assert host.press_enter_in("Antigravity", {}, wait=0) == "not in front"
+    with pytest.raises(ValueError):
+        host.press_enter_in("Discord", {})
 
 
 ###############################################################################
