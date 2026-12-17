@@ -75,10 +75,10 @@ With both left at **Default**, the line shows what each tool is set to: the mode
 | Model | Web | App | Code / CLI, Herdr and Rex | IDE |
 |---|---|---|---|---|
 | **Claude** | claude.ai | Claude desktop app | Claude Code (`claude`) | each VS Code-based editor with the Claude Code extension (prompt filled in); T3 Code (prompt on the clipboard) |
-| **Gemini** | gemini.google.com | Antigravity desktop app (`antigravity://open`, prompt filled in, press Enter) | Antigravity CLI (`agy -i`), else Gemini CLI (`gemini -i`) | none |
+| **Gemini** | gemini.google.com | Antigravity desktop app (`antigravity://open` fills in the prompt; on macOS the helper presses Enter) | Antigravity CLI (`agy -i`), else Gemini CLI (`gemini -i`) | none |
 | **Codex** | chatgpt.com | Codex desktop app: the helper runs `codex exec` in the background, then opens the finished thread (`codex://threads/<id>`) | Codex CLI (`codex`) | each VS Code-based editor with OpenAI's Codex extension (its Codex panel opens; prompt on the clipboard); T3 Code (prompt on the clipboard) |
 
-The CLIs, both agent apps and Herdr get a prompt that points at the transcript file the helper saved, so a long video never has to fit in a link. The Codex app's link can only fill in a prompt, so the helper sends it itself: a read-only `codex exec` run in `~/.yt-summary` without your Codex hooks, whose thread the app then opens with the summary in it and room to reply. Antigravity's app keeps its conversations apart from the `agy` CLI, so there the prompt waits for Enter. The rest of this page describes Claude's doors; the others work the same way.
+The CLIs, both agent apps and Herdr get a prompt that points at the transcript file the helper saved, so a long video never has to fit in a link. The Codex app's link can only fill in a prompt, so the helper sends it itself: a read-only `codex exec` run in `~/.yt-summary` without your Codex hooks, whose thread the app then opens with the summary in it and room to reply. Antigravity's app keeps its conversations apart from the `agy` CLI and its link cannot send, so on macOS the helper presses Enter once the app is in front. macOS allows that only for a browser listed under System Settings > Privacy & Security > Accessibility; without it the prompt waits for your Enter. The link adds to any draft already in the app's message box, so unsent text there goes out with it. The rest of this page describes Claude's doors; the others work the same way.
 
 ## Opens in
 
