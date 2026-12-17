@@ -150,9 +150,9 @@ async function openClaudeApp(video, length, customPrompt, choice = {}, claudeSee
 }
 
 // Codex and Antigravity desktop apps: the helper writes the transcript file. For Codex it runs the summary
-// in the background and opens the finished thread; Antigravity opens with the prompt filled in.
+// in the background and opens the finished thread; for Antigravity it sends it through the app on macOS.
 async function openAgentApp(provider, video, length, customPrompt, choice = {}) {
-  const pick = provider === 'codex' ? { model: choice.model || undefined, effort: choice.effort || undefined } : {};
+  const pick = { model: choice.model || undefined, effort: choice.effort || undefined };
   const job = { type: 'open-app', provider, video_id: video.videoId, title: video.title, bullets: length, document: buildDocument(video, length, customPrompt), ...pick };
   return nativeRequest(job, SUMMARIZE_TIMEOUT_MS);
 }
