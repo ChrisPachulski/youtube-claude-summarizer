@@ -39,7 +39,7 @@ python3 install.py        # Windows: py install.py
 3. **Summarize.** Open a YouTube video, click the extension icon, pick **5**, **10** or **Custom**, pick the model and where it opens, click **Summarize**.
 
 <p align="center"><img src=".github/assets/popup.png" width="320" alt="The extension popup: 10 bullets selected, Model set to Claude (Anthropic), Version Sonnet, Effort High, Opens in set to Code (terminal), the line Model: Sonnet · High effort, a Summarize button and the Alt+Shift+Y shortcut"></p>
-<!-- popup.png: a real render of extension/popup.html, popup.css and popup.js in Brave at 2x, with the chrome.* APIs stubbed (helper found; Herdr not running; Sonnet and High picked; sample tab title). Choices this machine cannot use show as "unavailable" inside the open dropdown, which a headless render cannot draw. -->
+<!-- popup.png: a real render of extension/popup.html, popup.css and popup.js in Brave at 2x, with the chrome.* APIs stubbed (helper found; Herdr not running; Sonnet and High picked; sample tab title). Choices this machine cannot use show as "unavailable" inside the open dropdown, which a headless render cannot draw. The header icon was later redrawn in place from extension/icons/icon32.png at the same 40 px. -->
 
 What comes back, in the shape the default instructions ask for:
 
@@ -205,7 +205,7 @@ Skip step 1 only if you will use Web alone: without the helper the extension alw
 | `install.py`, `install_lib.py` | Installs and registers the helper; `--uninstall` removes it. |
 | `tools/load_into_browsers_macos.command` | macOS: loads the extension into each installed Chrome and Brave by driving their extensions page. |
 | `tools/finish_browser_setup_macos.sh` | macOS: `--install` adds a launchd job that retries the loader while the screen is unlocked (at most every 10 minutes, once a day after an Accessibility failure), then removes itself once Chrome and Brave in /Applications have the extension in their last-used profile, or after 14 days. |
-| `tools/make_icons.py` | Redraws the icons (needs Pillow). |
+| `tools/make_icons.py` | Makes the icons from `tools/icon_source.png` (needs Pillow). |
 | `tests/` | `pytest tests` for the helper and installer; `node --test tests/extension.test.mjs` for the extension. |
 
 `install.py` copies the helper into `~/.yt-summary/host/` and registers it for every supported browser it finds (the list is in [SETUP.md](SETUP.md)): manifest files under each browser's `NativeMessagingHosts` folder on macOS and Linux, `HKEY_CURRENT_USER` registry keys on Windows. The extension ID is fixed by the `key` in `extension/manifest.json` (`iieedpeopdmggmgeobnfgdifnednfhaa`), so the registration works on every machine without editing anything.
