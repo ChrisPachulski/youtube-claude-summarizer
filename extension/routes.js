@@ -239,6 +239,7 @@ export function webChoice(provider, choice = {}, seen = {}) {
 
 export const CHOICE_HOST_VERSION = '1.7.0';
 export const APP_RUN_HOST_VERSION = '1.8.0';                    // the Codex app route runs codex exec with the choice
+export const ANTIGRAVITY_SEND_HOST_VERSION = '1.9.0';           // the helper sends to the Antigravity app on macOS, in the choice
 const olderThan = (version, minimum) => {
   const parts = (v) => String(v || '0').split('.').map((n) => Number(n) || 0);
   const [a, b] = [parts(version), parts(minimum)];
@@ -263,7 +264,11 @@ export function choiceReach(provider, route, found) {
       const reach = !olderThan(found?.host_version, APP_RUN_HOST_VERSION) || found?.codex_trusted ? true : 'Codex reads it once install.py has run again';
       return { model: reach, effort: reach };
     }
-    if (provider === 'gemini') return { model: 'the Antigravity app uses its own model menu', effort: 'the Antigravity app uses its own effort menu' };
+    if (provider === 'gemini') {
+      if (found?.platform && found.platform !== 'darwin') return { model: 'the Antigravity app uses its own model menu', effort: 'the Antigravity app uses its own effort menu' };
+      const reach = olderThan(found?.host_version, ANTIGRAVITY_SEND_HOST_VERSION) ? 'the helper sends it in the choice once install.py has run again' : true;
+      return { model: reach, effort: reach };
+    }
     return { model: true, effort: 'the Claude app takes effort only from its own menu' };
   }
   if (provider === 'gemini' && cliOf(found, provider)?.exe === 'gemini') return { model: 'the Gemini CLI runs the model set in its own settings', effort: 'the Gemini CLI has no effort setting' };

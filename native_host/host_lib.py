@@ -27,10 +27,11 @@ Requests (provider is "claude" when absent, or "gemini" or "codex"):
     {"type": "open-app", "provider": "codex", "video_id", "title", "bullets", "document", "model"?, "effort"?}
         -> writes the transcript document and starts `codex exec` on it in the
            background; when that run ends, the Codex desktop app opens on its thread.
-    {"type": "open-app", "provider": "gemini", "video_id", "title", "bullets", "document"}
-        -> writes the transcript document, then opens the Antigravity app on a new
-           conversation through antigravity://open with the prompt filled in; on macOS
-           a background helper presses Enter once the app is in front.
+    {"type": "open-app", "provider": "gemini", "video_id", "title", "bullets", "document", "model"?, "effort"?}
+        -> writes the transcript document; on macOS starts an Antigravity app
+           conversation and sends it through the app's own local server, in the model
+           and effort asked for. When that fails, or off macOS, antigravity://open
+           fills the prompt in for you to send.
 
 Standard library only, so it runs on any Python 3.9+ on Windows, macOS and Linux.
 """
@@ -51,6 +52,7 @@ import threading
 import time
 import traceback
 import urllib.parse
+import urllib.request
 from pathlib import Path
 
 ###############################################################################
@@ -58,7 +60,7 @@ from pathlib import Path
 ###############################################################################
 
 HOST_NAME = "com.ytclaude.summarizer"
-HOST_VERSION = "1.8.1"
+HOST_VERSION = "1.9.0"
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 DATA_DIR = Path(os.environ.get("YT_SUMMARY_HOME") or os.environ.get("YT_CLAUDE_HOME") or Path.home() / ".yt-summary")  # install.py moves ~/.yt-claude-summary here
@@ -127,17 +129,12 @@ CODEX_APP_RUN_TIMEOUT_SECONDS = 900
 THREAD_ID_PATTERN = re.compile(r"^[0-9A-Fa-f][0-9A-Fa-f-]{7,63}$")
 ANTIGRAVITY_APP_URL = "antigravity://open"
 ANTIGRAVITY_APP_BUNDLE_ID = "com.google.antigravity"
-ANTIGRAVITY_PROCESS = "Antigravity"                              # its macOS process name, for the Enter key
-ENTER_APPS = (ANTIGRAVITY_PROCESS,)                              # the only apps --app-enter may type into
-APP_FRONT_WAIT_SECONDS = 30                                      # a cold start takes a while
-APP_SETTLE_SECONDS = 2.5                                         # the link's text lands after the window comes up
-ENTER_SCRIPT = ('tell application "System Events"\n'
-                '  if frontmost of process "{name}" then\n'
-                '    key code 36\n'
-                '    return "sent"\n'
-                '  end if\n'
-                'end tell\n'
-                'return "not in front"')
+ANTIGRAVITY_SERVER = "Antigravity.app/Contents/Resources/bin/language_server"   # the app's local server, found by pgrep
+ANTIGRAVITY_STORAGE = Path.home() / "Library" / "Application Support" / "Antigravity" / "Local Storage" / "leveldb"
+ANTIGRAVITY_TOKEN = re.compile(rb"agy_session_csrf_token.{0,8}?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", re.S)
+ANTIGRAVITY_RPC = "http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/{method}"
+ANTIGRAVITY_START_SECONDS = 45                                                              # a cold start takes a while
+ANTIGRAVITY_EFFORTS = {"low": "Low", "medium": "Medium", "high": "High", "xhigh": "XHigh"}  # as its model menu writes them
 HOST_SCRIPT = Path(__file__).with_name("yt_claude_host.py")
 LOGGER = logging.getLogger("yt_claude_host")
 
@@ -969,54 +966,121 @@ def antigravity_app_link(prompt: str) -> str:
     return url
 
 
-def front_app(env: dict) -> str:
-    """The name of the app in front on macOS, read without any permission ('' when unknown)."""
+def antigravity_tokens(storage: Path = ANTIGRAVITY_STORAGE) -> list[str]:
+    """The app's session tokens for its local server, newest first. The app keeps the current one in its
+    local storage; the server turns away any request without it."""
+    found: list[str] = []
     try:
-        asn = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True, timeout=5, env=env, stdin=subprocess.DEVNULL, check=False).stdout.strip()
-        if not asn:
-            return ""
-        info = subprocess.run(["lsappinfo", "info", "-only", "name", asn], capture_output=True, text=True, timeout=5, env=env, stdin=subprocess.DEVNULL, check=False).stdout
+        files = sorted((p for p in storage.iterdir() if p.suffix in (".log", ".ldb")), key=lambda p: p.stat().st_mtime)
+    except OSError:
+        return []
+    for path in files:
+        try:
+            found.extend(m.group(1).decode() for m in ANTIGRAVITY_TOKEN.finditer(path.read_bytes()))
+        except OSError:
+            continue
+    return list(dict.fromkeys(reversed(found)))
+
+
+def antigravity_ports(env: dict) -> list[int]:
+    """Ports the app's local server listens on, on this machine only."""
+    try:
+        pids = subprocess.run(["pgrep", "-f", ANTIGRAVITY_SERVER], capture_output=True, text=True, timeout=5, env=env, stdin=subprocess.DEVNULL, check=False).stdout.split()
+        if not pids:
+            return []
+        out = subprocess.run(["lsof", "-nP", "-a", "-p", ",".join(pids), "-iTCP", "-sTCP:LISTEN", "-Fn"], capture_output=True, text=True, timeout=5, env=env, stdin=subprocess.DEVNULL, check=False).stdout
     except (OSError, subprocess.SubprocessError):
-        return ""
-    found = re.search(r'"LSDisplayName"="([^"]*)"', info)
-    return found.group(1) if found else ""
+        return []
+    return sorted({int(m.group(1)) for m in re.finditer(r"^n127\.0\.0\.1:(\d+)$", out, re.M)})
 
 
-def press_enter_in(process: str, env: dict, wait: float = APP_FRONT_WAIT_SECONDS, settle: float = APP_SETTLE_SECONDS) -> str:
-    """Press Enter in an app once it is in front: 'sent', or why not. macOS lets this through only for a
-    browser allowed under Privacy & Security > Accessibility, since the browser started this helper."""
-    if process not in ENTER_APPS:
-        raise ValueError(f"will not type into {process!r}")
+def antigravity_call(port: int, token: str, method: str, body: dict, timeout: float = 10) -> dict:
+    """One request to the app's local server, as its own window sends them."""
+    request = urllib.request.Request(ANTIGRAVITY_RPC.format(port=port, method=method), data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", "Connect-Protocol-Version": "1", "x-codeium-csrf-token": token})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read() or b"{}")
+
+
+def antigravity_session(env: dict, wait: float = ANTIGRAVITY_START_SECONDS) -> tuple[int, str, dict]:
+    """The port and token the running app's server answers to, with what it says about the user,
+    waiting while the app starts. TimeoutError when none answers in time."""
     deadline = time.monotonic() + wait
-    while front_app(env) != process:
+    while True:
+        for port in antigravity_ports(env):
+            for token in antigravity_tokens():
+                try:
+                    status = antigravity_call(port, token, "GetUserStatus", {}, timeout=5).get("userStatus")
+                except (OSError, ValueError):
+                    continue
+                if isinstance(status, dict):
+                    return port, token, status
         if time.monotonic() > deadline:
-            return "not in front"
-        time.sleep(0.5)
-    time.sleep(settle)
-    try:
-        out = subprocess.run(["osascript", "-e", ENTER_SCRIPT.format(name=process)], capture_output=True, text=True, timeout=15, env=env, stdin=subprocess.DEVNULL, check=False)
-    except (OSError, subprocess.SubprocessError) as exc:
-        return str(exc)
-    return out.stdout.strip() if out.returncode == 0 else (out.stderr.strip() or f"osascript exit {out.returncode}")
+            raise TimeoutError("the Antigravity app's local server did not answer")
+        time.sleep(1)
+
+
+def antigravity_model(status: dict, model: str | None, effort: str | None) -> tuple[str, str]:
+    """The app's id and menu name for a model and effort: "gemini-4-neon" at "high" is "Gemini 4 Neon (High)".
+    An effort the model lacks takes the nearest one below, then above; no model, or one the app lacks,
+    takes the app's default."""
+    data = status.get("cascadeModelConfigData") or {}
+    ids = {c.get("label"): (c.get("modelOrAlias") or {}).get("model") for c in data.get("clientModelConfigs") or [] if isinstance(c, dict)}
+    family = re.match(r"^gemini-([\d.]+)-([a-z]+)$", model or "")
+    if family:
+        name = f"Gemini {family.group(1)} {family.group(2).title()}"
+        order = list(ANTIGRAVITY_EFFORTS)
+        start = order.index(effort) if effort in order else order.index("high")
+        for step in [*reversed(order[:start + 1]), *order[start + 1:]]:
+            label = f"{name} ({ANTIGRAVITY_EFFORTS[step]})"
+            if ids.get(label):
+                return ids[label], label
+    default = ((data.get("defaultOverrideModelConfig") or {}).get("modelOrAlias") or {}).get("model")
+    if not default:
+        raise ValueError("the Antigravity app named no default model")
+    return default, next((label for label, value in ids.items() if value == default), default)
+
+
+def send_to_antigravity(prompt: str, transcript: Path, model: str | None, effort: str | None, env: dict, wait: float = ANTIGRAVITY_START_SECONDS) -> tuple[str, str]:
+    """Start a conversation in the Antigravity app and send the prompt, allowed to read the transcript
+    without asking: (conversation id, model name)."""
+    port, token, status = antigravity_session(env, wait)
+    model_id, label = antigravity_model(status, model, effort)
+    cascade = antigravity_call(port, token, "StartCascade", {"source": "CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT", "requestedModel": model_id}).get("cascadeId")
+    if not cascade:
+        raise ValueError("the Antigravity app started no conversation")
+    grants = {"allow": [f"read_file({transcript})"]}
+    antigravity_call(port, token, "SendUserCascadeMessage", {
+        "cascadeId": cascade, "items": [{"text": prompt}],
+        "cascadeConfig": {"plannerConfig": {"planModel": model_id, "toolConfig": {"permissionConfig": {"effectiveGrants": grants}}}}})
+    return cascade, label
 
 
 def open_antigravity_app(message: dict, now: dt.datetime, env: dict) -> dict:
-    """Antigravity's link fills in a new conversation's prompt but cannot send it, and its app keeps no
-    conversations with the agy CLI; on macOS a background helper presses Enter once the app is in front."""
+    """On macOS the helper starts the conversation and sends the prompt through the app's own local server,
+    since the app's link only fills a prompt in and keeps no conversations with the agy CLI."""
+    model, effort = check_choice(message.get("model"), message.get("effort"))
     if not antigravity_app_installed(env):
         return {"ok": False, "reason": "no-app", "message": "The Antigravity desktop app is not installed on this machine."}
     sweep({"env": env}, now.timestamp())
     job = validate_job(message)
     path = write_transcript(job, now)
-    open_url(antigravity_app_link(cli_prompt(str(path.absolute()), job["bullets"], check_safe=False)), env)
+    prompt = cli_prompt(str(path.absolute()), job["bullets"], check_safe=False)
+    reply = {"ok": True, "route": "app", "transcript_path": str(path), "choice_applied": False}
     if IS_MAC:
-        detached_popen([background_python(), str(HOST_SCRIPT), "--app-enter", ANTIGRAVITY_PROCESS], env, DATA_DIR)
-        message_text = ("Antigravity app opened with the prompt filled in, and the helper presses Enter once the app is in front. "
-                        "If it stays unsent, allow your browser under System Settings > Privacy & Security > Accessibility.")
-    else:
-        message_text = "Antigravity app opened on a new conversation with the prompt filled in. Press Enter there to send it."
-    return {"ok": True, "route": "app", "message": message_text,
-            "transcript_path": str(path), "choice_applied": False}
+        open_url(ANTIGRAVITY_APP_URL, env)                   # starts the app if needed and brings it to the front, on its home screen
+        try:
+            cascade, label = send_to_antigravity(prompt, path.absolute(), model, effort, env)
+        except (OSError, ValueError, TimeoutError) as exc:
+            LOGGER.warning("Antigravity send failed, filling the prompt in instead: %s", exc)
+            reason = str(exc)
+        else:
+            LOGGER.info("Antigravity conversation %s started on %s", cascade, label)
+            return {**reply, "choice_applied": True, "message": f"Sent to the Antigravity app on {label}. It is the newest conversation in the app's sidebar."}
+        open_url(antigravity_app_link(prompt), env)
+        return {**reply, "message": f"The helper could not send it ({reason}), so the Antigravity app has the prompt filled in. Press Enter there to send it."}
+    open_url(antigravity_app_link(prompt), env)
+    return {**reply, "message": "Antigravity app opened on a new conversation with the prompt filled in. Press Enter there to send it."}
 
 
 ###############################################################################

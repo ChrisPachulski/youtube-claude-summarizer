@@ -663,10 +663,10 @@ test('a stored choice this machine cannot use falls back to Web and the detail l
   assert.equal(bg.pickRoute({ browser: true, herdr: false }, 'herdr'), 'browser');
 });
 
-test('the manifest version is 1.11.1', async () => {
+test('the manifest version is 1.12.0', async () => {
   const { readFile } = await import('node:fs/promises');
   const manifest = JSON.parse(await readFile(new URL('../extension/manifest.json', import.meta.url), 'utf8'));
-  assert.equal(manifest.version, '1.11.1');
+  assert.equal(manifest.version, '1.12.0');
 });
 
 // ---- model choice: Claude (default), Gemini, Codex ----
@@ -727,7 +727,7 @@ test('the Codex app choice hands the helper the transcript document, not the cli
   assert.match(chrome._notifications.at(-1).message, /^Codex app, 10-bullet summary of /);
 });
 
-test('the Antigravity app choice hands the helper the document and no model', async () => {
+test('the Antigravity app choice hands the helper the document, model and effort', async () => {
   const seen = [];
   chrome._native = (m) => { seen.push(m); return m.type === 'detect' ? { ...ALL_HOST, antigravity_app: true } : { ok: true, route: 'app', message: 'Antigravity app opened on a new conversation with the prompt filled in. Press Enter there to send it.' }; };
   await chrome.storage.local.set({ model_gemini: 'gemini-4-neon', effort_gemini: 'high' });
@@ -736,8 +736,8 @@ test('the Antigravity app choice hands the helper the document and no model', as
   const open = seen.find((m) => m.type === 'open-app');
   assert.equal(open.provider, 'gemini');
   assert.match(open.document, /exactly 5 bullet points/);
-  assert.equal(open.model, undefined);
-  assert.equal(open.effort, undefined);
+  assert.equal(open.model, 'gemini-4-neon');
+  assert.equal(open.effort, 'high');
   assert.match(chrome._notifications.at(-1).message, /^Antigravity app, 5-bullet summary of .*Press Enter there/);
 });
 
@@ -942,7 +942,9 @@ test('the model line names the choice, and what a route cannot take', async () =
   assert.equal(r.modelNote('codex', 'app', found, { model: 'gpt-6.1-terra' }), "Model: Codex CLI's default (Codex reads it once install.py has run again)");
   assert.equal(r.modelNote('codex', 'app', { ...found, codex_trusted: true }, { model: 'gpt-6.1-terra', effort: 'high' }), 'Model: GPT-6.1 Terra · High effort');
   assert.equal(r.modelNote('codex', 'app', { ...found, host_version: '1.8.0' }, { model: 'gpt-6.1-terra', effort: 'high' }), 'Model: GPT-6.1 Terra · High effort');
-  assert.equal(r.modelNote('gemini', 'app', { ...found, host_version: '1.8.0' }, { model: 'gemini-4-neon' }), 'Model: the one picked in the Antigravity app (the Antigravity app uses its own model menu)');
+  assert.equal(r.modelNote('gemini', 'app', { ...found, host_version: '1.9.0', platform: 'darwin' }, { model: 'gemini-4-neon', effort: 'high' }), 'Model: Gemini 4 Neon · High effort');
+  assert.equal(r.modelNote('gemini', 'app', { ...found, host_version: '1.9.0', platform: 'linux' }, { model: 'gemini-4-neon' }), 'Model: the one picked in the Antigravity app (the Antigravity app uses its own model menu)');
+  assert.match(r.modelNote('gemini', 'app', { ...found, host_version: '1.8.0', platform: 'darwin' }, { model: 'gemini-4-neon' }), /once install\.py has run again/);
   assert.equal(r.modelNote('claude', 'ide:vscode', found, { model: 'opus' }), 'Model: Fable (Claude Code settings) · High effort (VS Code uses its own model menu)');
   assert.equal(r.modelNote('claude', 'terminal', { ...found, host_version: '1.6.0' }, { model: 'opus' }), 'Model: Fable (Claude Code settings) · High effort (the helper is too old to apply it: run install.py again)');
 });

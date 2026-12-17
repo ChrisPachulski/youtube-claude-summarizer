@@ -872,36 +872,88 @@ def test_run_codex_app_falls_back_to_the_filled_in_prompt(host, tmp_path, monkey
         host.codex_thread_link("x; rm")
 
 
-def test_open_antigravity_app_fills_in_the_prompt(host, monkeypatch, popen_log):
-    monkeypatch.setattr(host, "IS_WINDOWS", False)
+AG_STATUS = {"cascadeModelConfigData": {
+    "clientModelConfigs": [{"label": label, "modelOrAlias": {"model": model}} for label, model in (
+        ("Gemini 4 Neon (High)", "M532"), ("Gemini 4 Neon (Low)", "M534"), ("Gemini 4 Carbon (High)", "M427"), ("Gemini 4 Carbon (Low)", "M438"))],
+    "defaultOverrideModelConfig": {"modelOrAlias": {"model": "M532"}}}}
+
+
+def test_antigravity_model_names_the_menu_entry_and_falls_back(host):
+    assert host.antigravity_model(AG_STATUS, "gemini-4-neon", "low") == ("M534", "Gemini 4 Neon (Low)")
+    assert host.antigravity_model(AG_STATUS, "gemini-4-carbon", "xhigh") == ("M427", "Gemini 4 Carbon (High)")   # no XHigh: the next one down
+    assert host.antigravity_model(AG_STATUS, "gemini-4-carbon", "medium") == ("M438", "Gemini 4 Carbon (Low)")
+    assert host.antigravity_model(AG_STATUS, "gemini-4-carbon", None) == ("M427", "Gemini 4 Carbon (High)")
+    assert host.antigravity_model(AG_STATUS, "gemini-4-argon", "high") == ("M532", "Gemini 4 Neon (High)")      # not in the app: its default
+    assert host.antigravity_model(AG_STATUS, None, None) == ("M532", "Gemini 4 Neon (High)")
+    with pytest.raises(ValueError):
+        host.antigravity_model({}, None, None)
+
+
+def test_antigravity_tokens_reads_the_newest_from_the_apps_storage(host, tmp_path):
+    old, new = "11111111-2222-3333-4444-555555555555", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    (tmp_path / "000003.log").write_bytes(b"x_http://127.0.0.1:54572\x00\x01agy_session_csrf_token%\x01" + old.encode() + b"..agy_session_csrf_token%\x01" + new.encode())
+    (tmp_path / "LOG").write_bytes(b"agy_session_csrf_token%\x01" + b"9" * 36)
+    assert host.antigravity_tokens(tmp_path) == [new, old]
+    assert host.antigravity_tokens(tmp_path / "missing") == []
+
+
+def test_send_to_antigravity_starts_the_conversation_and_sends_with_the_model_and_one_read(host, monkeypatch, tmp_path):
+    calls = []
+
+    def fake_call(port, token, method, body, timeout=10):
+        calls.append((port, token, method, body))
+        return {"userStatus": AG_STATUS} if method == "GetUserStatus" else {"cascadeId": "c-1"} if method == "StartCascade" else {}
+
+    monkeypatch.setattr(host, "antigravity_ports", lambda env: [54571, 54572])
+    monkeypatch.setattr(host, "antigravity_tokens", lambda: ["tok"])
+    monkeypatch.setattr(host, "antigravity_call", fake_call)
+    transcript = tmp_path / "t.md"
+    assert host.send_to_antigravity("Summarize it", transcript, "gemini-4-neon", "low", {}) == ("c-1", "Gemini 4 Neon (Low)")
+    assert [c[2] for c in calls] == ["GetUserStatus", "StartCascade", "SendUserCascadeMessage"]
+    assert calls[1][3] == {"source": "CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT", "requestedModel": "M534"}
+    planner = calls[2][3]["cascadeConfig"]["plannerConfig"]
+    assert calls[2][3]["items"] == [{"text": "Summarize it"}] and planner["planModel"] == "M534"
+    assert planner["toolConfig"]["permissionConfig"]["effectiveGrants"] == {"allow": [f"read_file({transcript})"]}
+
+
+def test_antigravity_session_waits_no_longer_than_its_limit(host, monkeypatch):
+    monkeypatch.setattr(host, "antigravity_ports", lambda env: [])
+    monkeypatch.setattr(host.time, "sleep", lambda s: None)
+    with pytest.raises(TimeoutError):
+        host.antigravity_session({}, wait=0)
+
+
+def test_open_antigravity_app_sends_it_on_macos(host, monkeypatch):
+    opened = []
     monkeypatch.setattr(host, "IS_MAC", True)
     monkeypatch.setattr(host, "antigravity_app_installed", lambda env: True)
-    reply = host.handle({"type": "open-app", "provider": "gemini", **JOB}, {})
-    assert reply["ok"] and reply["route"] == "app" and not reply["choice_applied"]
-    argv = popen_log[0]["argv"]
-    assert argv[0] == "open" and argv[1].startswith("antigravity://open?prompt=Summarize%20the%20YouTube%20video%20in%20")
-    assert popen_log[1]["argv"][1:] == [str(host.HOST_SCRIPT), "--app-enter", "Antigravity"]
+    monkeypatch.setattr(host, "open_url", lambda url, env: opened.append(url))
+    monkeypatch.setattr(host, "send_to_antigravity", lambda prompt, path, model, effort, env: ("c-1", f"{model} {effort}"))
+    reply = host.handle({"type": "open-app", "provider": "gemini", **JOB, "model": "gemini-4-neon", "effort": "high"}, {})
+    assert reply["ok"] and reply["route"] == "app" and reply["choice_applied"]
+    assert reply["message"].startswith("Sent to the Antigravity app on gemini-4-neon high.")
+    assert opened == ["antigravity://open"]
     monkeypatch.setattr(host, "antigravity_app_installed", lambda env: False)
     assert host.handle({"type": "open-app", "provider": "gemini", **JOB}, {})["reason"] == "no-app"
 
 
-def test_enter_is_pressed_only_once_the_app_is_in_front(host, monkeypatch):
-    fronts = iter(["Brave Browser", "Brave Browser", "Antigravity"])
-    monkeypatch.setattr(host, "front_app", lambda env: next(fronts))
-    monkeypatch.setattr(host.time, "sleep", lambda s: None)
-    ran = []
-    monkeypatch.setattr(host.subprocess, "run", lambda argv, **kw: ran.append(argv) or subprocess.CompletedProcess(argv, 0, "sent\n", ""))
-    assert host.press_enter_in("Antigravity", {}) == "sent"
-    assert ran[0][:2] == ["osascript", "-e"] and 'frontmost of process "Antigravity"' in ran[0][2] and "key code 36" in ran[0][2]
+def test_open_antigravity_app_fills_the_prompt_in_when_the_send_fails(host, monkeypatch):
+    opened = []
+    monkeypatch.setattr(host, "IS_MAC", True)
+    monkeypatch.setattr(host, "antigravity_app_installed", lambda env: True)
+    monkeypatch.setattr(host, "open_url", lambda url, env: opened.append(url))
 
+    def fail(*args):
+        raise TimeoutError("the Antigravity app's local server did not answer")
 
-def test_enter_waits_no_longer_than_its_limit_and_types_nowhere_else(host, monkeypatch):
-    monkeypatch.setattr(host, "front_app", lambda env: "Discord")
-    monkeypatch.setattr(host.time, "sleep", lambda s: None)
-    monkeypatch.setattr(host.subprocess, "run", lambda *a, **kw: pytest.fail("typed while another app was in front"))
-    assert host.press_enter_in("Antigravity", {}, wait=0) == "not in front"
-    with pytest.raises(ValueError):
-        host.press_enter_in("Discord", {})
+    monkeypatch.setattr(host, "send_to_antigravity", fail)
+    reply = host.handle({"type": "open-app", "provider": "gemini", **JOB}, {})
+    assert reply["ok"] and not reply["choice_applied"] and "did not answer" in reply["message"] and "Press Enter" in reply["message"]
+    assert opened[0] == "antigravity://open" and opened[1].startswith("antigravity://open?prompt=Summarize%20the%20YouTube%20video%20in%20")
+    monkeypatch.setattr(host, "IS_MAC", False)
+    opened.clear()
+    assert not host.handle({"type": "open-app", "provider": "gemini", **JOB}, {})["choice_applied"]
+    assert len(opened) == 1 and opened[0].startswith("antigravity://open?prompt=")
 
 
 ###############################################################################
