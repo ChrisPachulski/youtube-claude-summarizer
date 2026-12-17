@@ -60,7 +60,7 @@ from pathlib import Path
 ###############################################################################
 
 HOST_NAME = "com.ytclaude.summarizer"
-HOST_VERSION = "1.9.1"
+HOST_VERSION = "1.9.2"
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 DATA_DIR = Path(os.environ.get("YT_SUMMARY_HOME") or os.environ.get("YT_CLAUDE_HOME") or Path.home() / ".yt-summary")  # install.py moves ~/.yt-claude-summary here
@@ -1283,10 +1283,21 @@ def windows_launcher(program: str, cwd: Path, prompt: str, args: tuple[str, ...]
 
 
 def write_launcher(content: str, suffix: str, now: dt.datetime) -> Path:
+    """Writes a new launcher. Two summaries started in the same second get two files: the second
+    takes the next free name, so it never overwrites a launcher the terminal has yet to run."""
     LAUNCHER_DIR.mkdir(parents=True, exist_ok=True)
-    path = LAUNCHER_DIR / f"{now:%Y-%m-%d_%H%M%S}{suffix}"
-    with path.open("w", encoding="utf-8", newline="") as handle:
-        handle.write(content)
+    stamp = f"{now:%Y-%m-%d_%H%M%S}"
+    for n in range(1000):
+        path = LAUNCHER_DIR / f"{stamp}{f'-{n}' if n else ''}{suffix}"
+        try:
+            handle = path.open("x", encoding="utf-8", newline="")
+        except FileExistsError:
+            continue
+        with handle:
+            handle.write(content)
+        break
+    else:
+        raise OSError(f"no free launcher name for {stamp}")
     path.chmod(0o755)
     if IS_MAC:
         clear_quarantine(path)
