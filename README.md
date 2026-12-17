@@ -65,7 +65,7 @@ The **Model** dropdown picks who writes the summary: Claude (Anthropic), Gemini 
 |---|---|---|
 | Code, Herdr, Rex | `--model` / `--effort` (Claude Code), `-m` / `-c model_reasoning_effort` (Codex), `--model` / `--effort` (Antigravity); the Gemini CLI keeps the model set in its own settings | same, except the Gemini CLI, which has no effort setting |
 | Web | claude.ai: `?model=` in the link; chatgpt.com and gemini.google.com: picked in the site's own model menu before the transcript is sent | claude.ai: its Effort menu; chatgpt.com: its Power slider; gemini.google.com has no effort setting |
-| App | Claude app: `model=` in its `claude://` link; Codex app: `model` in `~/.yt-summary/.codex/config.toml`, which Codex reads because `install.py` marks that one folder trusted in `~/.codex/config.toml` | Claude app: its own menu only; Codex app: `model_reasoning_effort` in the same file |
+| App | Claude app: `model=` in its `claude://` link; Codex app: `-m` on the `codex exec` run behind it; Antigravity app: its own menu only | Claude app and Antigravity app: their own menu only; Codex app: `-c model_reasoning_effort` on the same run |
 | Editors, T3 Code | their own model menu | their own effort menu |
 
 The lists come from the tools themselves when the helper finds them: Codex's `~/.codex/models_cache.json` and `agy models` (cached for a day). Claude uses the aliases Claude Code knows (Fable, Opus, Sonnet, Haiku), and the Claude app link gets the full id claude.ai's own menu last showed. A website or app keeps the model you pick there for your next chat too, as it would if you picked it by hand.
@@ -75,10 +75,10 @@ With both left at **Default**, the line shows what each tool is set to: the mode
 | Model | Web | App | Code / CLI, Herdr and Rex | IDE |
 |---|---|---|---|---|
 | **Claude** | claude.ai | Claude desktop app | Claude Code (`claude`) | each VS Code-based editor with the Claude Code extension (prompt filled in); T3 Code (prompt on the clipboard) |
-| **Gemini** | gemini.google.com | none | Antigravity CLI (`agy -i`), else Gemini CLI (`gemini -i`) | none |
-| **Codex** | chatgpt.com | Codex desktop app (`codex://new`, prompt filled in, press Enter) | Codex CLI (`codex`) | each VS Code-based editor with OpenAI's Codex extension (its Codex panel opens; prompt on the clipboard); T3 Code (prompt on the clipboard) |
+| **Gemini** | gemini.google.com | Antigravity desktop app (`antigravity://open`, prompt filled in, press Enter) | Antigravity CLI (`agy -i`), else Gemini CLI (`gemini -i`) | none |
+| **Codex** | chatgpt.com | Codex desktop app: the helper runs `codex exec` in the background, then opens the finished thread (`codex://threads/<id>`) | Codex CLI (`codex`) | each VS Code-based editor with OpenAI's Codex extension (its Codex panel opens; prompt on the clipboard); T3 Code (prompt on the clipboard) |
 
-The CLIs, the Codex app and Herdr get a prompt that points at the transcript file the helper saved, so a long video never has to fit in a link. The rest of this page describes Claude's doors; the others work the same way.
+The CLIs, both agent apps and Herdr get a prompt that points at the transcript file the helper saved, so a long video never has to fit in a link. The Codex app's link can only fill in a prompt, so the helper sends it itself: a read-only `codex exec` run in `~/.yt-summary` without your Codex hooks, whose thread the app then opens with the summary in it and room to reply. Antigravity's app keeps its conversations apart from the `agy` CLI, so there the prompt waits for Enter. The rest of this page describes Claude's doors; the others work the same way.
 
 ## Opens in
 

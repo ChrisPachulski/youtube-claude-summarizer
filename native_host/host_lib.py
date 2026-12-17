@@ -24,9 +24,12 @@ Requests (provider is "claude" when absent, or "gemini" or "codex"):
     {"type": "open-app", "prefill"}
         -> opens a new chat in the Claude desktop app through its claude://
            link, message box filled with prefill, with the OS's own URL opener.
-    {"type": "open-app", "provider": "codex", "video_id", "title", "bullets", "document"}
-        -> writes the transcript document, then opens a new Codex desktop app
-           thread through codex://new with the prompt filled in, not sent.
+    {"type": "open-app", "provider": "codex", "video_id", "title", "bullets", "document", "model"?, "effort"?}
+        -> writes the transcript document and starts `codex exec` on it in the
+           background; when that run ends, the Codex desktop app opens on its thread.
+    {"type": "open-app", "provider": "gemini", "video_id", "title", "bullets", "document"}
+        -> writes the transcript document, then opens the Antigravity app on a new
+           conversation through antigravity://open with the prompt filled in, not sent.
 
 Standard library only, so it runs on any Python 3.9+ on Windows, macOS and Linux.
 """
@@ -43,6 +46,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import urllib.parse
@@ -53,7 +57,7 @@ from pathlib import Path
 ###############################################################################
 
 HOST_NAME = "com.ytclaude.summarizer"
-HOST_VERSION = "1.7.0"
+HOST_VERSION = "1.8.0"
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 DATA_DIR = Path(os.environ.get("YT_SUMMARY_HOME") or os.environ.get("YT_CLAUDE_HOME") or Path.home() / ".yt-summary")  # install.py moves ~/.yt-claude-summary here
@@ -116,6 +120,13 @@ MISSING_CLI = {
 }
 CODEX_APP_URL = "codex://new"
 CODEX_APP_BUNDLE_ID = "com.openai.codex"                         # the ChatGPT desktop app, which runs Codex
+CODEX_THREAD_URL = "codex://threads/"
+CODEX_APP_CLI = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")  # the CLI the app ships
+CODEX_APP_RUN_TIMEOUT_SECONDS = 900
+THREAD_ID_PATTERN = re.compile(r"^[0-9A-Fa-f][0-9A-Fa-f-]{7,63}$")
+ANTIGRAVITY_APP_URL = "antigravity://open"
+ANTIGRAVITY_APP_BUNDLE_ID = "com.google.antigravity"
+HOST_SCRIPT = Path(__file__).with_name("yt_claude_host.py")
 LOGGER = logging.getLogger("yt_claude_host")
 
 ###############################################################################
@@ -478,36 +489,14 @@ def with_choice(cli: dict, model: str | None, effort: str | None, agy_ids: set[s
     return {**cli, "args": [*choice_args(cli.get("exe", ""), model, effort, agy_ids), *cli.get("args", [])]}
 
 
-def codex_trusts(folder: Path, env: dict, home: Path | None = None) -> bool:
-    """Whether Codex's user config marks this exact folder trusted: Codex reads a folder's .codex/config.toml only then."""
-    path = Path(env.get("CODEX_HOME") or (home or Path.home()) / ".codex") / "config.toml"
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return False
-    keys = {str(folder), str(folder.resolve()) if folder.exists() else str(folder)}
-    for key in keys:
-        quoted = (r'"' + re.escape(key.replace("\\", "\\\\")) + r'"', r"'" + re.escape(key) + r"'")   # basic or literal TOML string
-        block = re.search(r'^\[projects\.(?:' + "|".join(quoted) + r')\]\s*\n((?:(?!\[).*\n?)*)', text, re.M)
-        if block and re.search(r'^\s*trust_level\s*=\s*"trusted"', block.group(1), re.M):
-            return True
-    return False
-
-
-def write_codex_project_config(folder: Path, model: str | None, effort: str | None) -> Path | None:
-    """The chosen model and effort as the folder's Codex project config; no choice removes the file this tool wrote."""
+def clear_codex_project_config(folder: Path) -> None:
+    """Remove the project config helper 1.7 wrote for the Codex app, and only that: it would override every later choice."""
     path = folder / ".codex" / "config.toml"
-    if not model and not effort:
-        try:
-            if path.read_text(encoding="utf-8").startswith(CODEX_PROJECT_HEADER):
-                path.unlink()
-        except OSError:
-            pass
-        return None
-    lines = [CODEX_PROJECT_HEADER, *([f'model = "{model}"'] if model else []), *([f'model_reasoning_effort = "{effort}"'] if effort else [])]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return path
+    try:
+        if path.read_text(encoding="utf-8").startswith(CODEX_PROJECT_HEADER):
+            path.unlink()
+    except OSError:
+        pass
 
 
 def detect(config: dict, refresh_catalog: bool = False) -> dict:
@@ -521,7 +510,7 @@ def detect(config: dict, refresh_catalog: bool = False) -> dict:
     clis = provider_clis(paths)
     editors = all_editors(env, paths)
     claude_editors = [{"name": e["name"], "scheme": e["scheme"]} for e in editors if e["kind"] == "vscode" and e["claude"]]
-    return {"ok": True, "host_version": HOST_VERSION, "platform": sys.platform, "claude_path": paths["claude"], "herdr_path": herdr, "herdr_running": running, "rex_path": rex, "rex_running": bool(rex) and rex_server_running(rex, env), "clis": clis, "claude_app": claude_app_installed(env), "codex_app": codex_app_installed(env), "editors": editors, "ide_editors": claude_editors, "models": configured_models(env, clis), "catalog": {"codex": codex_catalog(env), "gemini": gemini_families(agy_models(paths.get("agy"), env, time.time(), refresh=refresh_catalog))}, "codex_trusted": codex_trusts(DATA_DIR, env), "data_dir": str(DATA_DIR), "env": env}
+    return {"ok": True, "host_version": HOST_VERSION, "platform": sys.platform, "claude_path": paths["claude"], "herdr_path": herdr, "herdr_running": running, "rex_path": rex, "rex_running": bool(rex) and rex_server_running(rex, env), "clis": clis, "claude_app": claude_app_installed(env), "codex_app": codex_app_installed(env), "editors": editors, "ide_editors": claude_editors, "models": configured_models(env, clis), "catalog": {"codex": codex_catalog(env), "gemini": gemini_families(agy_models(paths.get("agy"), env, time.time(), refresh=refresh_catalog))}, "antigravity_app": antigravity_app_installed(env), "data_dir": str(DATA_DIR), "env": env}
 
 
 def claude_cli(found: dict) -> dict:
@@ -832,6 +821,10 @@ def codex_app_installed(env: dict) -> bool:
     return app_installed("codex", CODEX_APP_BUNDLE_ID, ("ChatGPT.app", "Codex.app"), env)
 
 
+def antigravity_app_installed(env: dict) -> bool:
+    return app_installed("antigravity", ANTIGRAVITY_APP_BUNDLE_ID, ("Antigravity.app",), env)
+
+
 def url_opener(url: str, env: dict) -> list[str] | None:
     """The command that hands a URL to the OS's default handler; None on Windows (os.startfile)."""
     if IS_WINDOWS:
@@ -881,21 +874,100 @@ def codex_app_link(prompt: str, workspace: Path) -> str:
     return url
 
 
-def open_codex_app(message: dict, now: dt.datetime, env: dict) -> dict:
+def codex_exec_argv(codex: str, prompt: str, model: str | None, effort: str | None) -> list[str]:
+    """One Codex run in DATA_DIR that may read but not write, without the user's hooks (a hook could archive the thread)."""
+    return [codex, "exec", "--json", "--skip-git-repo-check", "--sandbox", "read-only", "--disable", "hooks",
+            "--cd", str(DATA_DIR), *choice_args("codex", model, effort), prompt]
+
+
+def codex_thread_link(thread_id: str) -> str:
+    if not THREAD_ID_PATTERN.match(thread_id):
+        raise ValueError(f"not a Codex thread id: {thread_id!r}")
+    return CODEX_THREAD_URL + thread_id
+
+
+def background_python() -> str:
+    """The interpreter for a background job: pythonw on Windows, so no console window opens."""
+    quiet = Path(sys.executable).with_name("pythonw.exe")
+    return str(quiet) if IS_WINDOWS and quiet.exists() else sys.executable
+
+
+def codex_for_app(config: dict, search_path: str) -> str | None:
+    """The Codex CLI to run for the app: the configured or installed one, else the one inside the app."""
+    configured = config.get("codex_path")
+    if configured and Path(configured).is_file():
+        return str(configured)
+    found = shutil.which("codex", path=search_path)
+    if found:
+        return found
+    return str(CODEX_APP_CLI) if IS_MAC and CODEX_APP_CLI.is_file() else None
+
+
+def open_codex_app(message: dict, now: dt.datetime, env: dict, codex: str | None) -> dict:
     model, effort = check_choice(message.get("model"), message.get("effort"))
     if not codex_app_installed(env):
         return {"ok": False, "reason": "no-app", "message": "The Codex desktop app (ChatGPT) is not installed on this machine."}
+    if not codex:
+        return {"ok": False, "reason": "no-codex", "message": MISSING_CLI["codex"]}
     sweep({"env": env}, now.timestamp())
+    clear_codex_project_config(DATA_DIR)
     job = validate_job(message)
     path = write_transcript(job, now)
     prompt = cli_prompt(str(path.absolute()), job["bullets"], check_safe=False)
-    written = write_codex_project_config(DATA_DIR, model, effort)
-    open_url(codex_app_link(prompt, DATA_DIR), env)
-    message_text = "Codex app opened on a new thread with the prompt filled in. Press Enter there to send it."
-    trusted = codex_trusts(DATA_DIR, env)
-    if written and not trusted:
-        message_text += f" Codex ignores the chosen model and effort until it trusts {DATA_DIR}: run install.py again, or trust the folder when Codex asks."
-    return {"ok": True, "route": "app", "message": message_text, "transcript_path": str(path), "choice_applied": bool(written) and trusted}
+    run_file = DATA_DIR / f"codex-app-{now.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}.json"
+    run_file.write_text(json.dumps({"argv": codex_exec_argv(codex, prompt, model, effort), "prompt": prompt}), encoding="utf-8")
+    detached_popen([background_python(), str(HOST_SCRIPT), "--codex-app-run", str(run_file)], env, DATA_DIR)
+    return {"ok": True, "route": "app", "message": "Codex is writing it now. The Codex app opens on the finished thread when the run ends, usually within a minute or two.",
+            "transcript_path": str(path), "choice_applied": True}
+
+
+def run_codex_app(run_file: Path, env: dict) -> int:
+    """The background half of the Codex app route: run Codex, then open its thread in the app.
+    A run that fails or names no thread opens a new app thread with the prompt filled in instead."""
+    job = json.loads(run_file.read_text(encoding="utf-8"))
+    run_file.unlink(missing_ok=True)
+    thread_id = None
+    with subprocess.Popen(job["argv"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(DATA_DIR), env=env,
+                          text=True, encoding="utf-8", errors="replace") as proc:
+        timer = threading.Timer(CODEX_APP_RUN_TIMEOUT_SECONDS, proc.kill)
+        timer.start()
+        try:
+            for line in proc.stdout:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict) and event.get("type") == "thread.started" and isinstance(event.get("thread_id"), str):
+                    thread_id = event["thread_id"]
+            proc.wait()
+        finally:
+            timer.cancel()
+    if proc.returncode == 0 and thread_id and THREAD_ID_PATTERN.match(thread_id):
+        open_url(codex_thread_link(thread_id), env)
+        return 0
+    LOGGER.warning("codex exec for the app ended with %s (thread %s); opening the prompt instead", proc.returncode, thread_id)
+    open_url(codex_app_link(job["prompt"], DATA_DIR), env)
+    return proc.returncode or 1
+
+
+def antigravity_app_link(prompt: str) -> str:
+    url = f"{ANTIGRAVITY_APP_URL}?{urllib.parse.urlencode({'prompt': prompt}, quote_via=urllib.parse.quote)}"
+    if len(url) > APP_URL_MAX_CHARS:
+        raise ValueError(f"Antigravity app link too long ({len(url)} chars, limit {APP_URL_MAX_CHARS})")
+    return url
+
+
+def open_antigravity_app(message: dict, now: dt.datetime, env: dict) -> dict:
+    """Antigravity's link fills in a new conversation's prompt but cannot send it, and its app keeps no
+    conversations with the agy CLI, so the summary waits there for Enter."""
+    if not antigravity_app_installed(env):
+        return {"ok": False, "reason": "no-app", "message": "The Antigravity desktop app is not installed on this machine."}
+    sweep({"env": env}, now.timestamp())
+    job = validate_job(message)
+    path = write_transcript(job, now)
+    open_url(antigravity_app_link(cli_prompt(str(path.absolute()), job["bullets"], check_safe=False)), env)
+    return {"ok": True, "route": "app", "message": "Antigravity app opened on a new conversation with the prompt filled in. Press Enter there to send it.",
+            "transcript_path": str(path), "choice_applied": False}
 
 
 ###############################################################################
@@ -1129,7 +1201,7 @@ def summarize(message: dict, config: dict, now: dt.datetime) -> dict:
     agy_ids = {m["id"] for m in agy_models(found.get("clis", {}).get("gemini", {}).get("path") if cli.get("exe") == "agy" else None, found["env"], time.time(), refresh=False)} if cli.get("exe") == "agy" else None
     cli = with_choice(cli, model, effort, agy_ids)
     if provider == "codex":
-        write_codex_project_config(DATA_DIR, None, None)  # an old app choice must not override this run's flags or defaults
+        clear_codex_project_config(DATA_DIR)  # helper 1.7's app choice must not override this run's flags or defaults
     sweep(found, now.timestamp())
     job = validate_job(message)
     path = write_transcript(job, now)
@@ -1163,7 +1235,9 @@ def handle(message: dict, config: dict) -> dict:
     if kind == "open-app":
         search_path = augmented_path(os.environ.get("PATH", ""), extra_bin_dirs())
         if message.get("provider") == "codex":
-            return open_codex_app(message, dt.datetime.now().astimezone(), tool_environment(search_path))
+            return open_codex_app(message, dt.datetime.now().astimezone(), tool_environment(search_path), codex_for_app(config, search_path))
+        if message.get("provider") == "gemini":
+            return open_antigravity_app(message, dt.datetime.now().astimezone(), tool_environment(search_path))
         return open_claude_app(tool_environment(search_path), str(message.get("prefill", "")), check_choice(message.get("model"), None)[0])
     if kind == "ping":
         return {"ok": True, "host_version": HOST_VERSION}

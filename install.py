@@ -44,7 +44,7 @@ else:
     MANIFEST_PATH = lib.install_host_files(TOOLS)
     REGISTERED = lib.register_windows(MANIFEST_PATH) if lib.IS_WINDOWS else lib.register_posix(MANIFEST_PATH, EXTRA_DIRS)
     lib.remember_dirs(lib.BROWSER_DIRS_FILE, EXTRA_DIRS)
-    TRUSTED = lib.trust_codex_folder(lib.codex_config_path(), lib.DATA_DIR) if TOOLS.get("codex_path") or lib.codex_config_path().exists() else None
+    UNTRUSTED = lib.untrust_codex_folder(lib.codex_config_path(), lib.DATA_DIR)  # what an older install added; nothing reads it now
     lib.report(TOOLS, REGISTERED)
-    if TRUSTED:
-        print(TRUSTED)
+    if UNTRUSTED:
+        print(f"Removed the Codex trust entry for {lib.DATA_DIR} that an older install added.")

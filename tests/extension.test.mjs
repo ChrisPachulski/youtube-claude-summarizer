@@ -663,10 +663,10 @@ test('a stored choice this machine cannot use falls back to Web and the detail l
   assert.equal(bg.pickRoute({ browser: true, herdr: false }, 'herdr'), 'browser');
 });
 
-test('the manifest version is 1.10.0', async () => {
+test('the manifest version is 1.11.0', async () => {
   const { readFile } = await import('node:fs/promises');
   const manifest = JSON.parse(await readFile(new URL('../extension/manifest.json', import.meta.url), 'utf8'));
-  assert.equal(manifest.version, '1.10.0');
+  assert.equal(manifest.version, '1.11.0');
 });
 
 // ---- model choice: Claude (default), Gemini, Codex ----
@@ -724,7 +724,21 @@ test('the Codex app choice hands the helper the transcript document, not the cli
   assert.match(open.document, /exactly 10 bullet points/);
   assert.equal(open.prefill, undefined);
   assert.equal(chrome.runtime._copied.length, 0);
-  assert.match(chrome._notifications.at(-1).message, /^Codex app opened for the 10-bullet summary/);
+  assert.match(chrome._notifications.at(-1).message, /^Codex app, 10-bullet summary of /);
+});
+
+test('the Antigravity app choice hands the helper the document and no model', async () => {
+  const seen = [];
+  chrome._native = (m) => { seen.push(m); return m.type === 'detect' ? { ...ALL_HOST, antigravity_app: true } : { ok: true, route: 'app', message: 'Antigravity app opened on a new conversation with the prompt filled in. Press Enter there to send it.' }; };
+  await chrome.storage.local.set({ model_gemini: 'gemini-4-neon', effort_gemini: 'high' });
+  const r = await send({ type: 'summarize', tabId: 1, bullets: 5, provider: 'gemini', route: 'app' });
+  assert.equal(r.route, 'app');
+  const open = seen.find((m) => m.type === 'open-app');
+  assert.equal(open.provider, 'gemini');
+  assert.match(open.document, /exactly 5 bullet points/);
+  assert.equal(open.model, undefined);
+  assert.equal(open.effort, undefined);
+  assert.match(chrome._notifications.at(-1).message, /^Antigravity app, 5-bullet summary of .*Press Enter there/);
 });
 
 test('Gemini on the web opens gemini.google.com, and a failed Codex route falls back to chatgpt.com', async () => {
@@ -766,7 +780,7 @@ test('the Model dropdown lists Claude first, and switching it relabels and re-ch
   assert.equal(chrome._local.has('route'), false);
   await popup.pickModel('gemini');
   assert.equal(popup.select.value, 'browser');
-  assert.equal(Object.fromEntries(popup.options.map((o) => [o.value, o])).app.title, 'Gemini has no desktop app the helper can open with a prompt.');
+  assert.equal(Object.fromEntries(popup.options.map((o) => [o.value, o])).app.title, 'Antigravity desktop app not found by the helper.');
   const reopened = await openPopup();
   assert.equal(reopened.model.value, 'gemini');
 });
@@ -874,7 +888,8 @@ test('modelNote names the configured model on CLI routes and the picker elsewher
   assert.equal(modelNote('gemini', 'rex', found), "Model: Antigravity CLI's default");
   assert.equal(modelNote('claude', 'ide:t3code', found), 'Model: the one picked in T3 Code');
   assert.equal(modelNote('claude', 'browser', found), 'Model: the one picked on claude.ai');
-  assert.equal(modelNote('codex', 'app', found), 'Model: the one picked in the Codex app');
+  assert.equal(modelNote('codex', 'app', found), 'Model: GPT-6.3 Astra (Codex config)');
+  assert.equal(modelNote('gemini', 'app', found), 'Model: the one picked in the Antigravity app');
   assert.equal(modelNote('claude', 'terminal', { ok: true, claude_path: '/c' }), 'Model: run install.py again to see it here');
 });
 
@@ -924,8 +939,10 @@ test('the model line names the choice, and what a route cannot take', async () =
   assert.equal(r.modelNote('claude', 'browser', found, { model: 'haiku', effort: 'low' }), 'Model: Haiku · Low effort');
   assert.equal(r.modelNote('claude', 'app', found, { model: 'opus', effort: 'max' }), 'Model: Opus (the Claude app takes effort only from its own menu)');
   assert.equal(r.modelNote('gemini', 'browser', found, { model: 'gemini-4-neon', effort: 'high' }), 'Model: Gemini 4 Neon (gemini.google.com has no effort setting)');
-  assert.equal(r.modelNote('codex', 'app', found, { model: 'gpt-6.1-terra' }), 'Model: the one picked in the Codex app (Codex reads it once install.py has run again)');
+  assert.equal(r.modelNote('codex', 'app', found, { model: 'gpt-6.1-terra' }), "Model: Codex CLI's default (Codex reads it once install.py has run again)");
   assert.equal(r.modelNote('codex', 'app', { ...found, codex_trusted: true }, { model: 'gpt-6.1-terra', effort: 'high' }), 'Model: GPT-6.1 Terra · High effort');
+  assert.equal(r.modelNote('codex', 'app', { ...found, host_version: '1.8.0' }, { model: 'gpt-6.1-terra', effort: 'high' }), 'Model: GPT-6.1 Terra · High effort');
+  assert.equal(r.modelNote('gemini', 'app', { ...found, host_version: '1.8.0' }, { model: 'gemini-4-neon' }), 'Model: the one picked in the Antigravity app (the Antigravity app uses its own model menu)');
   assert.equal(r.modelNote('claude', 'ide:vscode', found, { model: 'opus' }), 'Model: Fable (Claude Code settings) · High effort (VS Code uses its own model menu)');
   assert.equal(r.modelNote('claude', 'terminal', { ...found, host_version: '1.6.0' }, { model: 'opus' }), 'Model: Fable (Claude Code settings) · High effort (the helper is too old to apply it: run install.py again)');
 });
@@ -1006,8 +1023,8 @@ test('the popup asks the helper to refresh slow model lists, a summary never doe
   assert.deepEqual(seen.filter((m) => m.type === 'detect').map((m) => Boolean(m.refresh)), [true, false]);
 });
 
-test('the Codex app status carries the helper message, including a trust warning', async () => {
-  chrome._native = (m) => (m.type === 'detect' ? CHOICE_HOST : { ok: true, route: 'app', message: 'Codex app opened. Codex ignores the chosen model and effort until it trusts the folder.' });
+test('the Codex app status carries the helper message', async () => {
+  chrome._native = (m) => (m.type === 'detect' ? CHOICE_HOST : { ok: true, route: 'app', message: 'Codex is writing it now. The Codex app opens on the finished thread when the run ends.' });
   await send({ type: 'summarize', tabId: 1, bullets: 5, provider: 'codex', route: 'app' });
-  assert.match(chrome._notifications.at(-1).message, /ignores the chosen model and effort/);
+  assert.match(chrome._notifications.at(-1).message, /Codex is writing it now/);
 });

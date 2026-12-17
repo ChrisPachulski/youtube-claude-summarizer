@@ -824,21 +824,64 @@ def test_codex_app_link_fills_the_prompt_and_the_workspace(host):
     assert url == "codex://new?prompt=Summarize%20%2Fh%2Ft%20a.md%20%26%20go&path=%2Fh%2F.yt"
 
 
-def test_open_codex_app_writes_the_transcript_and_opens_the_link(host, tmp_path, monkeypatch, popen_log):
-    monkeypatch.setattr(host, "IS_WINDOWS", False)
-    monkeypatch.setattr(host, "IS_MAC", True)
+def test_open_codex_app_starts_a_background_codex_run_with_the_choice(host, monkeypatch, popen_log):
     monkeypatch.setattr(host, "codex_app_installed", lambda env: True)
-    reply = host.open_codex_app({"provider": "codex", **JOB}, NOW, {"PATH": "/usr/bin"})
-    assert reply["ok"] and reply["route"] == "app"
+    reply = host.open_codex_app({"provider": "codex", "model": "gpt-6.1-terra", "effort": "high", **JOB}, NOW, {"PATH": "/usr/bin"}, "/bin/codex")
+    assert reply["ok"] and reply["route"] == "app" and reply["choice_applied"]
     argv = popen_log[0]["argv"]
-    assert argv[0] == "open" and argv[1].startswith("codex://new?prompt=Summarize%20the%20YouTube%20video%20in%20")
+    assert argv[1:3] == [str(host.HOST_SCRIPT), "--codex-app-run"]
+    job = json.loads(Path(argv[3]).read_text(encoding="utf-8"))
+    assert job["argv"][:10] == ["/bin/codex", "exec", "--json", "--skip-git-repo-check", "--sandbox", "read-only", "--disable", "hooks", "--cd", str(host.DATA_DIR)]
+    assert job["argv"][10:14] == ["-m", "gpt-6.1-terra", "-c", "model_reasoning_effort=high"]
+    assert job["argv"][-1] == job["prompt"] and job["prompt"].startswith("Summarize the YouTube video in ")
     assert Path(reply["transcript_path"]).read_text(encoding="utf-8") == DOC
 
 
-def test_open_codex_app_refuses_when_the_app_is_missing(host, monkeypatch, popen_log):
+def test_open_codex_app_refuses_when_the_app_or_the_cli_is_missing(host, monkeypatch, popen_log):
     monkeypatch.setattr(host, "codex_app_installed", lambda env: False)
-    reply = host.open_codex_app({"provider": "codex", **JOB}, NOW, {"PATH": "/usr/bin"})
+    reply = host.open_codex_app({"provider": "codex", **JOB}, NOW, {"PATH": "/usr/bin"}, "/bin/codex")
     assert reply == {**reply, "ok": False, "reason": "no-app"} and popen_log == []
+    monkeypatch.setattr(host, "codex_app_installed", lambda env: True)
+    reply = host.open_codex_app({"provider": "codex", **JOB}, NOW, {"PATH": "/usr/bin"}, None)
+    assert reply == {**reply, "ok": False, "reason": "no-codex"} and popen_log == []
+
+
+def fake_codex(tmp_path: Path, body: str) -> Path:
+    run = tmp_path / "run.json"
+    script = tmp_path / "fake_codex.py"
+    script.write_text(body)
+    run.write_text(json.dumps({"argv": [sys.executable, str(script)], "prompt": "Summarize it"}))
+    return run
+
+
+def test_run_codex_app_opens_the_thread_codex_names_once_it_ends(host, tmp_path, monkeypatch):
+    opened = []
+    monkeypatch.setattr(host, "open_url", lambda url, env: opened.append(url))
+    run = fake_codex(tmp_path, 'import json\nprint("not json")\nprint(json.dumps({"type": "thread.started", "thread_id": "01a281c1-92dc-7972-b67c-578633f496e1"}))\n')
+    assert host.run_codex_app(run, {"PATH": "/usr/bin"}) == 0
+    assert opened == ["codex://threads/01a281c1-92dc-7972-b67c-578633f496e1"] and not run.exists()
+
+
+def test_run_codex_app_falls_back_to_the_filled_in_prompt(host, tmp_path, monkeypatch):
+    opened = []
+    monkeypatch.setattr(host, "open_url", lambda url, env: opened.append(url))
+    run = fake_codex(tmp_path, 'import json, sys\nprint(json.dumps({"type": "thread.started", "thread_id": "01a281c1-92dc-7972-b67c-578633f496e1"}))\nsys.exit(3)\n')
+    assert host.run_codex_app(run, {"PATH": "/usr/bin"}) == 3
+    assert len(opened) == 1 and opened[0].startswith("codex://new?prompt=Summarize%20it")
+    with pytest.raises(ValueError):
+        host.codex_thread_link("x; rm")
+
+
+def test_open_antigravity_app_fills_in_the_prompt(host, monkeypatch, popen_log):
+    monkeypatch.setattr(host, "IS_WINDOWS", False)
+    monkeypatch.setattr(host, "IS_MAC", True)
+    monkeypatch.setattr(host, "antigravity_app_installed", lambda env: True)
+    reply = host.handle({"type": "open-app", "provider": "gemini", **JOB}, {})
+    assert reply["ok"] and reply["route"] == "app" and not reply["choice_applied"]
+    argv = popen_log[0]["argv"]
+    assert argv[0] == "open" and argv[1].startswith("antigravity://open?prompt=Summarize%20the%20YouTube%20video%20in%20")
+    monkeypatch.setattr(host, "antigravity_app_installed", lambda env: False)
+    assert host.handle({"type": "open-app", "provider": "gemini", **JOB}, {})["reason"] == "no-app"
 
 
 ###############################################################################
@@ -1108,34 +1151,12 @@ def test_agy_models_are_cached_for_a_day_and_grouped_into_families(host, tmp_pat
     ]
 
 
-def test_codex_project_config_is_written_for_a_choice_and_removed_for_default(host, tmp_path):
-    path = host.write_codex_project_config(tmp_path, "gpt-6.1-terra", "high")
-    assert path.read_text().splitlines()[1:] == ['model = "gpt-6.1-terra"', 'model_reasoning_effort = "high"']
-    assert host.write_codex_project_config(tmp_path, None, None) is None and not path.exists()
-    path.parent.mkdir(exist_ok=True)
-    path.write_text('model = "mine"\n')
-    host.write_codex_project_config(tmp_path, None, None)
-    assert path.read_text() == 'model = "mine"\n'
-
-
-def test_codex_trust_is_read_for_the_exact_folder_only(host, tmp_path):
-    (tmp_path / ".codex").mkdir()
-    folder = tmp_path / "data"
-    config = tmp_path / ".codex" / "config.toml"
-    parent_key, folder_key = (str(path).replace("\\", "\\\\") for path in (tmp_path, folder))      # TOML basic strings
-    config.write_text(f'model = "x"\n\n[projects."{parent_key}"]\ntrust_level = "trusted"\n')
-    assert host.codex_trusts(folder, {}, tmp_path) is False
-    config.write_text(config.read_text() + f'\n[projects."{folder_key}"]\ntrust_level = "trusted"\n')
-    assert host.codex_trusts(folder, {}, tmp_path) is True
-    config.write_text(f"[projects.'{folder}']\ntrust_level = \"trusted\"\n")
-    assert host.codex_trusts(folder, {}, tmp_path) is True
-
-
 def test_summarize_puts_the_choice_on_the_cli_and_clears_an_old_codex_app_choice(host, tmp_path, monkeypatch):
     seen = {}
     monkeypatch.setattr(host, "detect", lambda _c, refresh_catalog=False: {**found(tmp_path), "clis": {"codex": {"path": "/bin/codex", "exe": "codex", "name": "Codex CLI", "args": []}}, "herdr_running": False})
     monkeypatch.setattr(host, "launch_terminal", lambda f, prompt, now, cli=None: seen.update(cli=cli) or {"route": "terminal"})
-    host.write_codex_project_config(host.DATA_DIR, "gpt-6-luna", "low")
+    (host.DATA_DIR / ".codex").mkdir()
+    (host.DATA_DIR / ".codex" / "config.toml").write_text(host.CODEX_PROJECT_HEADER + '\nmodel = "gpt-6-luna"\n')
     reply = host.summarize({"type": "summarize", "route": "terminal", "provider": "codex", "model": "gpt-6.2-sol", "effort": "xhigh", **JOB}, {}, NOW)
     assert reply["ok"] and seen["cli"]["args"] == ["-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=xhigh"]
     assert not (host.DATA_DIR / ".codex" / "config.toml").exists()

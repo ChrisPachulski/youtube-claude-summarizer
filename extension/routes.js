@@ -21,12 +21,12 @@ export const WEB = {
 
 // What the helper runs when it reports no name (a helper older than 1.3.0 knows only Claude Code).
 const DEFAULT_CLI = { claude: 'Claude Code', gemini: 'Antigravity CLI', codex: 'Codex CLI' };
-export const APP_NAMES = { claude: 'Claude app', codex: 'Codex app' };
+export const APP_NAMES = { claude: 'Claude app', codex: 'Codex app', gemini: 'Antigravity app' };
 
 // Names in the popup's "Opens in" dropdown.
 export const OPTION_NAMES = {
   claude: { browser: 'Web (claude.ai)', app: 'App (Claude desktop)', terminal: 'Code (terminal)', herdr: 'Herdr', rex: 'Rex', ide: 'IDE' },
-  gemini: { browser: 'Web (gemini.google.com)', app: 'App', terminal: 'CLI (terminal)', herdr: 'Herdr', rex: 'Rex', ide: 'IDE' },
+  gemini: { browser: 'Web (gemini.google.com)', app: 'App (Antigravity)', terminal: 'CLI (terminal)', herdr: 'Herdr', rex: 'Rex', ide: 'IDE' },
   codex: { browser: 'Web (chatgpt.com)', app: 'App (Codex desktop)', terminal: 'CLI (terminal)', herdr: 'Herdr', rex: 'Rex', ide: 'IDE' },
 };
 
@@ -40,7 +40,7 @@ export const UNAVAILABLE = {
     ide: "Needs VS Code, Cursor, Windsurf or another VS Code-based editor with Anthropic's Claude Code extension, or T3 Code.",
   },
   gemini: {
-    app: 'Gemini has no desktop app the helper can open with a prompt.',
+    app: 'Antigravity desktop app not found by the helper.',
     terminal: 'Neither the Antigravity CLI (agy) nor the Gemini CLI was found by the helper.',
     herdr: 'Needs the Antigravity or Gemini CLI and a running Herdr server.',
     rex: 'Needs the Antigravity or Gemini CLI and a running Rex server.',
@@ -92,7 +92,7 @@ export function availableRoutes(found, provider = DEFAULT_PROVIDER) {
   const editors = Object.fromEntries(editorsFor(found, provider).map((e) => [editorRoute(e), takes(e, provider)]));
   return {
     browser: true,
-    app: ok && ((provider === 'claude' && Boolean(found.claude_app)) || (provider === 'codex' && Boolean(found.codex_app))),
+    app: ok && Boolean({ claude: found.claude_app, codex: found.codex_app, gemini: found.antigravity_app }[provider]),
     terminal: cli,
     herdr: cli && Boolean(found.herdr_running),
     rex: cli && Boolean(found.rex_running),
@@ -140,7 +140,7 @@ export function routeLabels(provider, found) {
     herdr: `${cli} in a new tab of the Herdr workspace "YouTube summaries"`,
     rex: `${cli} in a new window of the Rex session "YouTube summaries"`,
     terminal: `${cli} in a new terminal window`,
-    app: provider === 'codex' ? 'a new thread in the Codex app, prompt filled in' : 'a new chat in the Claude app',
+    app: { codex: 'the finished summary in a new Codex app thread', gemini: 'a new Antigravity app conversation, prompt filled in' }[provider] || 'a new chat in the Claude app',
     ide: 'a new Claude Code tab in your editor, prompt filled in',
     browser: `a new ${WEB[provider].site} conversation`,
     ...editors,
@@ -238,6 +238,7 @@ export function webChoice(provider, choice = {}, seen = {}) {
 }
 
 export const CHOICE_HOST_VERSION = '1.7.0';
+export const APP_RUN_HOST_VERSION = '1.8.0';                    // the Codex app route runs codex exec with the choice
 const olderThan = (version, minimum) => {
   const parts = (v) => String(v || '0').split('.').map((n) => Number(n) || 0);
   const [a, b] = [parts(version), parts(minimum)];
@@ -259,9 +260,10 @@ export function choiceReach(provider, route, found) {
   if (route === 'browser') return { model: true, effort: provider === 'gemini' ? 'gemini.google.com has no effort setting' : true };
   if (route === 'app') {
     if (provider === 'codex') {
-      const reach = found?.codex_trusted ? true : 'Codex reads it once install.py has run again';
+      const reach = !olderThan(found?.host_version, APP_RUN_HOST_VERSION) || found?.codex_trusted ? true : 'Codex reads it once install.py has run again';
       return { model: reach, effort: reach };
     }
+    if (provider === 'gemini') return { model: 'the Antigravity app uses its own model menu', effort: 'the Antigravity app uses its own effort menu' };
     return { model: true, effort: 'the Claude app takes effort only from its own menu' };
   }
   if (provider === 'gemini' && cliOf(found, provider)?.exe === 'gemini') return { model: 'the Gemini CLI runs the model set in its own settings', effort: 'the Gemini CLI has no effort setting' };
@@ -278,7 +280,7 @@ export function readsToolSettings(provider, route, found) {
 // What a route runs when the popup leaves model and effort at Default.
 function defaultText(provider, route, found) {
   if (route === 'browser') return { model: `the one picked on ${WEB[provider].site}`, effort: '' };
-  if (route === 'app') return { model: `the one picked in the ${APP_NAMES[provider] || 'app'}`, effort: '' };
+  if (route === 'app' && provider !== 'codex') return { model: `the one picked in the ${APP_NAMES[provider] || 'app'}`, effort: '' };
   const editor = editorsOf(found).find((e) => editorRoute(e) === route);
   if (editor?.kind === 't3code') return { model: 'the one picked in T3 Code', effort: '' };
   if (!found?.ok) return { model: '', effort: '' };
