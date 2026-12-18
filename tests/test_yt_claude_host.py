@@ -318,6 +318,20 @@ def test_real_host_process_answers_ping_over_stdio(tmp_path):
     assert unframe(out.stdout) == [{"ok": True, "host_version": load_host().HOST_VERSION}]
 
 
+def test_real_host_answers_ping_when_the_home_folder_cannot_be_found(tmp_path):
+    """Windows without USERPROFILE: Path.home() raises there, so nothing may call it while the host loads."""
+    entry = str(ENTRY_PATH)
+    prelude = ("import pathlib, runpy, sys\n"
+               "def no_home(): raise RuntimeError('Could not determine home directory.')\n"
+               "pathlib.Path.home = no_home\n"
+               f"sys.path.insert(0, {str(ENTRY_PATH.parent)!r})\n"
+               f"sys.argv = [{entry!r}, 'chrome-extension://iieedpeopdmggmgeobnfgdifnednfhaa/']\n"
+               f"runpy.run_path({entry!r}, run_name='__main__')\n")
+    env = {"YT_SUMMARY_HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "SYSTEMROOT": "C:\\Windows"}
+    out = subprocess.run([sys.executable, "-c", prelude], input=frame({"type": "ping"}), capture_output=True, env=env, timeout=30, check=False)
+    assert unframe(out.stdout) == [{"ok": True, "host_version": load_host().HOST_VERSION}], out.stderr.decode(errors="replace")
+
+
 ###############################################################################
 # Windows and Linux branches, simulated on any OS
 ###############################################################################
