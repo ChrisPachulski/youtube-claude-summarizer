@@ -663,10 +663,10 @@ test('a stored choice this machine cannot use falls back to Web and the detail l
   assert.equal(bg.pickRoute({ browser: true, herdr: false }, 'herdr'), 'browser');
 });
 
-test('the manifest version is 1.12.1', async () => {
+test('the manifest version is 1.12.2', async () => {
   const { readFile } = await import('node:fs/promises');
   const manifest = JSON.parse(await readFile(new URL('../extension/manifest.json', import.meta.url), 'utf8'));
-  assert.equal(manifest.version, '1.12.1');
+  assert.equal(manifest.version, '1.12.2');
 });
 
 // ---- model choice: Claude (default), Gemini, Codex ----
