@@ -130,7 +130,7 @@ THREAD_ID_PATTERN = re.compile(r"^[0-9A-Fa-f][0-9A-Fa-f-]{7,63}$")
 ANTIGRAVITY_APP_URL = "antigravity://open"
 ANTIGRAVITY_APP_BUNDLE_ID = "com.google.antigravity"
 ANTIGRAVITY_SERVER = "Antigravity.app/Contents/Resources/bin/language_server"   # the app's local server, found by pgrep
-ANTIGRAVITY_STORAGE = Path.home() / "Library" / "Application Support" / "Antigravity" / "Local Storage" / "leveldb"
+ANTIGRAVITY_STORAGE = Path("Library") / "Application Support" / "Antigravity" / "Local Storage" / "leveldb"   # under home, joined on use: Path.home() at import fails on Windows without USERPROFILE
 ANTIGRAVITY_TOKEN = re.compile(rb"agy_session_csrf_token.{0,8}?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", re.S)
 ANTIGRAVITY_RPC = "http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/{method}"
 ANTIGRAVITY_START_SECONDS = 45                                                              # a cold start takes a while
@@ -969,10 +969,11 @@ def antigravity_app_link(prompt: str) -> str:
     return url
 
 
-def antigravity_tokens(storage: Path = ANTIGRAVITY_STORAGE) -> list[str]:
+def antigravity_tokens(storage: Path | None = None) -> list[str]:
     """The app's session tokens for its local server, newest first. The app keeps the current one in its
     local storage; the server turns away any request without it."""
     found: list[str] = []
+    storage = storage or Path.home() / ANTIGRAVITY_STORAGE
     try:
         files = sorted((p for p in storage.iterdir() if p.suffix in (".log", ".ldb")), key=lambda p: p.stat().st_mtime)
     except OSError:
@@ -1307,6 +1308,8 @@ def write_launcher(content: str, suffix: str, now: dt.datetime) -> Path:
 def clear_quarantine(path: Path) -> None:
     """A browser-started helper inherits the browser's quarantine, and macOS then refuses to run a script
     the helper wrote itself and moves it to the Trash."""
+    if sys.platform != "darwin":                                   # tests simulate the Mac route on every OS
+        return
     import ctypes
     ctypes.CDLL(None).removexattr(str(path).encode(), b"com.apple.quarantine", 0)
 
