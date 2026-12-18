@@ -80,11 +80,24 @@
   }
 
   // The first text replaces whatever the box holds: a site may restore an old draft into it.
-  function replaceText(editor, text) {
-    editor.focus();
-    if (editor instanceof HTMLTextAreaElement) editor.select();
-    else window.getSelection().selectAllChildren(editor);
-    document.execCommand('insertText', false, text);
+  // gemini.google.com's Lexical box takes in a selection only after its selectionchange event,
+  // so when the old text survives the first try, the retries give the select-all a beat before
+  // typing. A site may restyle what was typed (a "- " line becomes a list), so the check allows
+  // shorter text but not longer, and wants the end of the task in place.
+  async function replaceText(editor, text) {
+    const flat = (s) => s.replace(/\s+/g, ' ').trim();
+    const want = flat(text);
+    for (let i = 0; i < 3; i += 1) {
+      editor.focus();
+      if (editor instanceof HTMLTextAreaElement) editor.select();
+      else window.getSelection().selectAllChildren(editor);
+      if (i > 0) await sleep(100);
+      document.execCommand('insertText', false, text);
+      await sleep(150);
+      const got = flat(editor instanceof HTMLTextAreaElement ? editor.value : editor.innerText);
+      if (got.length <= want.length && got.endsWith(want.slice(-40))) return true;
+    }
+    return false;
   }
 
   // ---- the model and effort picked in the popup, chosen in the site's own menus ----
@@ -301,7 +314,10 @@
     }
     await sleep(800);
     const missed = await applyChoice(job.choice);
-    replaceText(editor, job.instruction);
+    if (!(await replaceText(editor, job.instruction))) {
+      report(false, `${SITE_NAME}'s message box kept an older draft. Clear the box in that tab and summarize again.`);
+      return;
+    }
     await sleep(300);
     const handled = pasteText(editor, job.attachment);
     if (!handled) typeText(editor, job.attachment);
