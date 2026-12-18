@@ -1,4 +1,4 @@
-<h1 align="center"><img src="extension/icons/icon128.png" width="96" height="96" alt="YouTube to Claude Summary icon"><br>YouTube to Claude Summary</h1>
+<h1 align="center"><img src=".github/assets/logo.png" width="96" height="96" alt="YouTube to Claude Summary logo"><br>YouTube to Claude Summary</h1>
 
 <p align="center"><em>A summary that only repeats the video is a shorter way to be wrong. Every bullet here ends in a verdict.</em></p>
 
@@ -205,7 +205,7 @@ Skip step 1 only if you will use Web alone: without the helper the extension alw
 | `install.py`, `install_lib.py` | Installs and registers the helper; `--uninstall` removes it. |
 | `tools/load_into_browsers_macos.command` | macOS: loads the extension into each installed Chrome and Brave by driving their extensions page. |
 | `tools/finish_browser_setup_macos.sh` | macOS: `--install` adds a launchd job that retries the loader while the screen is unlocked (at most every 10 minutes, once a day after an Accessibility failure), then removes itself once Chrome and Brave in /Applications have the extension in their last-used profile, or after 14 days. |
-| `tools/make_icons.py` | Makes the icons from `tools/icon_source.png` (needs Pillow). |
+| `tools/make_icons.py` | Makes the icons from `tools/icon_source.png`, a render of `tools/icon.svg` (needs Pillow). |
 | `tests/` | `pytest tests` for the helper and installer; `node --test tests/extension.test.mjs` for the extension. |
 
 `install.py` copies the helper into `~/.yt-summary/host/` and registers it for every supported browser it finds (the list is in [SETUP.md](SETUP.md)): manifest files under each browser's `NativeMessagingHosts` folder on macOS and Linux, `HKEY_CURRENT_USER` registry keys on Windows. The extension ID is fixed by the `key` in `extension/manifest.json` (`iieedpeopdmggmgeobnfgdifnednfhaa`), so the registration works on every machine without editing anything.
