@@ -1,7 +1,8 @@
-"""Make the extension icons from tools/icon_source.png: a mortar and pestle grinding film into orange powder.
+"""Make the extension icons from tools/icon_source.png: a gavel coming down on a play button.
 
-Each size is the source squared, scaled down and cut to a rounded square. The two smallest
-sizes zoom in on the bowl and get extra contrast and color, so the toolbar icon stays legible.
+tools/icon_source.png is tools/icon.svg rendered at 1024 px (rsvg-convert -w 1024 -h 1024).
+Each size is the source scaled down and cut to a rounded square. The two smallest sizes get a
+little extra contrast, so the toolbar icon stays sharp.
 """
 
 from pathlib import Path
@@ -15,8 +16,8 @@ SIZES = (16, 32, 48, 128)
 MASTER = 1024
 INSET = 0.012
 RADIUS = 0.22
-ZOOM = {16: 0.78, 32: 0.86}
-BOOST = {16: 1.15, 32: 1.05}
+ZOOM = {}
+BOOST = {16: 1.1, 32: 1.05}
 
 
 def rounded_mask(size: int) -> Image.Image:
